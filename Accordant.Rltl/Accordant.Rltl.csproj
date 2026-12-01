@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Microsoft.Accordant.ModelChecking.Symbolic</RootNamespace>
+    <Description>Domain-independent symbolic ERE, LTL, and RLTL analysis algorithms.</Description>
+  </PropertyGroup>
+
+</Project>

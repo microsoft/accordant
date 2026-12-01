@@ -6,6 +6,7 @@ namespace OrderFulfillment.Tests;
 using System.Linq;
 using Microsoft.Accordant;
 using Microsoft.Accordant.ModelChecking;
+using Microsoft.Accordant.ModelChecking.Symbolic;
 using NUnit.Framework;
 
 /// <summary>
@@ -20,6 +21,29 @@ public class FulfillmentLivenessTests
     private static StateGraphNode Graph(FulfillmentConfig config)
         => FulfillmentProperties.RequireComplete(
             FulfillmentModel.BuildNativeGraph(config));
+
+    [Test]
+    public void GenericTransitionInterfaceChecksTheSameSafetyAndUnfairLiveness()
+    {
+        var root = Graph(FulfillmentConfig.Default);
+        var adapter = new StateGraphTransitionSystem(root);
+        var safety = FulfillmentProperties.ChargedAtMostOnce(FulfillmentConfig.Default.Orders);
+        var progress = FulfillmentProperties.SubmittedOrdersResolve(0);
+
+        Assert.That(adapter.FindCounterexample(safety).Status, Is.EqualTo(ModelProductStatus.Empty));
+        Assert.That(root.Check(safety).Status, Is.EqualTo(PropertyCheckingStatus.Holds));
+        var result = adapter.FindCounterexample(progress);
+
+        Assert.That(result.Status, Is.EqualTo(ModelProductStatus.NonEmpty));
+        Assert.That(root.Check(progress).Status, Is.EqualTo(PropertyCheckingStatus.Violated));
+        Assert.That(result.Witness.Cycle, Is.Not.Empty);
+        foreach (var step in result.Witness.Prefix.Concat(result.Witness.Cycle))
+        {
+            Assert.That(step.Source.Edges, Does.Contain(step.Transition.Edge));
+            Assert.That(step.Transition.Letter.SourceNode, Is.SameAs(step.Source));
+            Assert.That(step.Transition.Letter.Metadata, Is.SameAs(step.Transition.Edge.Metadata));
+        }
+    }
 
     [Test]
     public void WithoutAnyFairnessAnAcceptedOrderCanHangForever()

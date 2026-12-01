@@ -42,8 +42,8 @@ namespace Microsoft.Accordant.ModelChecking.Symbolic
     /// <para>
     /// Cost: each unique new breakpoint triggers up to <c>K</c> NBW emptiness
     /// checks (where <c>K</c> is the current number of representative classes,
-    /// times two — one for S, one for O). Strictly opt-in. See
-    /// <see cref="SymbolicRltlCheck"/>'s <c>mergeWeakEquivalent</c> flag.
+    /// times two — one for S, one for O). Strictly opt-in: callers supply
+    /// <see cref="Canonicalize"/> to the alternation-elimination pipeline.
     /// </para>
     /// </summary>
     public sealed class RltlBreakpointCanonicalizer<TPred, TElem>

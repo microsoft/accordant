@@ -3,6 +3,7 @@
     <Project Path="Tests/Accordant.Choose.Tests/Accordant.Choose.Tests.csproj" />
     <Project Path="Tests/Accordant.ModelChecking.Tests/Accordant.ModelChecking.Tests.csproj" />
     <Project Path="Tests/Accordant.Operations.Tests/Accordant.Operations.Tests.csproj" />
+    <Project Path="Tests/Accordant.Rltl.Tests/Accordant.Rltl.Tests.csproj" />
     <Project Path="Tests/Accordant.SourceGenerator.Tests/Accordant.SourceGenerator.Tests.csproj" />
     <Project Path="Tests/Accordant.Tests/Accordant.Tests.csproj" />
   </Folder>
@@ -38,6 +39,7 @@
   <Project Path="Accordant.Invariant/Accordant.Invariant.csproj" />
   <Project Path="Accordant.Operations.Http/Accordant.Operations.Http.csproj" />
   <Project Path="Accordant.Operations/Accordant.Operations.csproj" />
+  <Project Path="Accordant.Rltl/Accordant.Rltl.csproj" />
   <Project Path="Accordant.SourceGenerator/Accordant.SourceGenerator.csproj" />
   <Project Path="Accordant/Accordant.csproj" />
   <Project Path="Accordant.ModelChecking/Accordant.ModelChecking.csproj" />

@@ -4,6 +4,81 @@ A transition-authoring frontend ultimately produces ordinary `IState`,
 `IStepFunction`, `StepResult`, and `StateGraphNode` objects. Exploration,
 formulas, fairness, and refinement remain shared backend facilities.
 
+## RLTL analysis boundary
+
+`Accordant.Rltl` contains the domain-independent ERE/LTL/RLTL representations,
+predicate-algebra interfaces, symbolic derivatives, automata constructions,
+products, and language emptiness/equivalence algorithms. It has no Accordant
+project dependency. Clients supply their own predicate algebra and alphabet
+through `IPredicateAlgebra<TPredicate>` and
+`IEffectiveBooleanAlgebra<TPredicate, TElement>`.
+
+`Accordant.ModelChecking` references this analysis library and retains the
+Accordant adapter: typed formula builders, state/transition observations,
+enabledness, stutter-safe lowering, exact state-graph product exploration,
+fairness integration, refinement, and counterexample diagnostics. Existing
+namespaces and checking entry points are retained for source compatibility;
+clients must rebuild against the new assembly layout.
+
+### Experimental transition-system interface
+
+`ITransitionSystem<TConfiguration, TLetter, TEdge>` is the prototype boundary:
+
+| Input | Contract |
+| --- | --- |
+| Initial configurations | All allowed starting configurations |
+| Configuration comparer | Exact configuration equality, including relevant control; not a display string or hash alone |
+| `Expand(configuration)` | Stable outgoing transitions, plus an explicit completeness flag |
+| Transition | Target configuration, observation letter, and original edge payload |
+| Alphabet algebra | Boolean predicates and their evaluation against letters |
+
+The backend treats letters as opaque: the same interface supports current-state
+observations, before/after relations, action metadata, and caller-evaluated
+enabledness. Domain equality, action eligibility, and stutter-safe lowering
+remain adapter decisions. In particular, source-state anchoring is a property
+of the supplied letters, not an implicit backend rule.
+
+`ModelProductCheck.FindAcceptingRun` searches the on-demand product with a
+caller-supplied symbolic NBW. `Empty` means no accepting infinite behavior,
+`NonEmpty` supplies a prefix/cycle witness, and `Inconclusive` means an unknown
+continuation could affect emptiness. With an automaton for the negated property,
+these correspond to holds, violated, and unknown. Every witness transition,
+including the closing cycle edge, retains its letter and edge payload.
+Successful exhaustive analysis requires a finite reachable product; callers
+bound exploration by returning incomplete expansions.
+
+The backend **does not add stutter edges**. A complete empty expansion has no
+infinite continuation, so properties there can hold vacuously. A frontend that
+interprets termination as an infinite constant tail supplies explicit terminal
+self-loops. An incomplete expansion is never a terminal. The prototype
+conservatively stops at incomplete expansions without evaluating even their
+known outgoing letters; this avoids treating unknown enabledness as a Boolean
+fact, but can miss definitive failures visible in partial edge sets.
+
+`StateGraphTransitionSystem` is an opt-in Accordant adapter. It supplies full
+`TransitionContext` letters, exact graph-node identity, and terminal-only
+completion; `FindCounterexample(property)` transfers existing lowered formulas
+to the generic backend. Existing `root.Check` entry points are unchanged.
+The adapter currently omits checker-level depth limits, state-only frontier
+pruning, the finite-invariant fallback, and specialized fairness filtering.
+Fairness can instead be expressed with existing enabledness/action observations
+and ordinary RLTL, checking `Fair implies Property` without a second filter.
+
+### Scenario coverage
+
+`Tests/Accordant.Rltl.Tests` references only the independent analysis library.
+Its transition-system scenarios cover request/reply starvation, persistent
+state versus repeated occurrences, WAL commit-before-ack ordering, neutral
+control, parallel actions, explicit terminal completion, incomplete frontiers,
+multiple initial configurations, collision-safe identity, lazy expansion, and
+replay of prefix and cycle edges.
+
+`TransitionSystemAdapterTests` checks the same seam with eager/lazy Accordant
+graphs, existing safe-pattern lowering versus physical `Next`, real neutral
+activity versus domain progress, and WF/SF formulas over exact enabledness.
+`Samples/OrderFulfillment` also exercises its existing safety and unfair
+liveness properties through the prototype adapter.
+
 ## Current choices
 
 1. Hand-written `IState` / `IStepFunction` models are the supported, fully

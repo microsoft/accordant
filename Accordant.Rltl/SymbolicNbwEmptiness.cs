@@ -24,14 +24,14 @@ namespace Microsoft.Accordant.ModelChecking.Symbolic
     /// <list type="bullet">
     ///   <item>Precise IsSatisfiable (e.g. a decision procedure): result is
     ///     sound and complete.</item>
-    ///   <item>Conservative-true IsSatisfiable (e.g. <see cref="StatePropEba"/>'s
-    ///     opaque-predicate default): equivalence reduces to symbolic
+    ///   <item>Conservative-true IsSatisfiable for opaque predicates:
+    ///     equivalence reduces to symbolic
     ///     equivalence over independent predicate symbols — every distinct
     ///     predicate is assumed satisfiable. This is the standard semantics
     ///     for formula equivalence at the symbolic-automaton level.</item>
     /// </list>
     /// </summary>
-    internal static class SymbolicNbwEmptiness
+    public static class SymbolicNbwEmptiness
     {
         /// <summary>
         /// Returns <c>true</c> iff the NBW's language is empty modulo

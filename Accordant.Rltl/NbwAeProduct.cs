@@ -244,9 +244,8 @@ namespace Microsoft.Accordant.ModelChecking.Symbolic
         /// <c>N₁ × N₂ = AElim(NbwToAbw(N₁) ∧ NbwToAbw(N₂))</c>.
         /// Returns a lazy NBW over <see cref="BreakpointState{TState}"/>
         /// of <see cref="EitherState{L,R}"/>. The construction is purely
-        /// on-demand: only breakpoints visited by the caller (e.g.,
-        /// <see cref="NestedDfsCheck"/> / <see cref="SccProductCheck"/>)
-        /// are expanded.
+        /// on-demand: only breakpoints visited by the caller's
+        /// emptiness or product exploration are expanded.
         /// </summary>
         public static SymbolicNBW<TPred, TElem, BreakpointState<EitherState<L, R>>>
             Product<TPred, TElem, L, R>(
