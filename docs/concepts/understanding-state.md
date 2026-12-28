@@ -159,6 +159,48 @@ This keeps cloning and hashing fast while still correctly detecting distinct sta
 
 ---
 
+## Capturing a chosen successor
+
+An operation can admit several successors for the same response. To reconstruct
+the one you chose, capture the **state transition**, not the operation:
+
+```csharp
+var branch = new TrackedStateClone<CartState>(parent);
+branch.Value.Items.RemoveAt(0);
+branch.Value.Items[0].Quantity++;
+var changes = branch.Capture();
+
+string json = changes.ToJson();
+var restored = StateChangeSet<CartState>.FromJson(json).Apply(parent);
+```
+
+If the successor already exists, use
+`StateChangeSet<CartState>.Capture(parent, successor)` instead. Both paths
+compare the final graphs, so reverting an edit leaves no trace. The tracked
+clone also retains the clone map to align shifted list elements. For example,
+the dequeue above need not rewrite every surviving item. Capture still walks
+the graph; it does not intercept writes. Discard the branch after capture.
+
+Keep the parent stable (preferably frozen) and do not mutate either graph during
+capture. The change set holds neither graph. `Apply` checks the parent hash,
+edits a fresh clone, checks the result hash and returns it unfrozen. It never
+runs an operation, trigger or choice function. Only load trusted documents:
+the hashes are consistency checks, not authentication.
+
+Version 1 targets generated `State` classes with read/write properties,
+primitive values, strings, enums, decimal, GUIDs, `DateTime`, `DateTimeOffset`,
+`TimeSpan`, nullable scalars, lists and ordinal string-keyed dictionaries.
+State references can be shared or cyclic. Register newly constructed derived
+states with `[JsonDerivedType]` on the declared type. Byte arrays and
+`[SharedState]` byte lists are replaced as units; never mutate shared data in
+place. Other collection types, tuples and arbitrary shared objects are not
+supported. Use the concrete root type.
+
+The format uses property names, dictionary keys and list indices, not assembly
+versions. It requires compatible state hashes. Adding a property can change
+those hashes even with a default value; migrate or rebaseline before replaying
+across such a schema change. Dense changes can exceed a full snapshot in size.
+
 ## Next Steps
 
 - **See states in action** → [Overview](../index.md)
