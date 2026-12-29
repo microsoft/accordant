@@ -62,12 +62,14 @@ internal sealed class StateChangeWriter
         {
             CompareState(type, before as State, state);
         }
-        else if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Dictionary<,>)
+        else if (type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(Dictionary<,>)
+            || type.GetGenericTypeDefinition() == typeof(StateDictionary<,>))
             && type.GetGenericArguments()[0] == typeof(string))
         {
             CompareDictionary(type, (IDictionary)before, (IDictionary)after);
         }
-        else if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
+        else if (type.IsGenericType && (type.GetGenericTypeDefinition() == typeof(List<>)
+            || type.GetGenericTypeDefinition() == typeof(StateList<>)))
         {
             CompareList(type, (IList)before, (IList)after);
         }
@@ -126,6 +128,7 @@ internal sealed class StateChangeWriter
 
         var comparer = type.GetProperty("Comparer");
         CheckComparer(comparer.GetValue(after));
+        Type element = type.GetGenericArguments()[1];
         if (before == null)
         {
             Emit("new", JsonSerializer.SerializeToElement(State.GetStableTypeName(type)));
@@ -133,6 +136,26 @@ internal sealed class StateChangeWriter
         else
         {
             CheckComparer(comparer.GetValue(before));
+            if (IsScalar(element) && after is ITrackedCollection tracked && tracked.TryGetChanges(before, out var keys))
+            {
+                foreach (string key in keys.Cast<string>().OrderBy(k => after.Contains(k)).ThenBy(k => k, StringComparer.Ordinal))
+                {
+                    bool missing = !before.Contains(key);
+                    if (after.Contains(key))
+                    {
+                        CompareValue(key, element, missing ? null : before[key], after[key], missing);
+                    }
+                    else if (!missing)
+                    {
+                        path.Add(key);
+                        Emit("remove");
+                        path.RemoveAt(path.Count - 1);
+                    }
+                }
+
+                return;
+            }
+
             foreach (string key in before.Keys.Cast<string>().OrderBy(k => k, StringComparer.Ordinal))
             {
                 if (!after.Contains(key))
@@ -144,7 +167,6 @@ internal sealed class StateChangeWriter
             }
         }
 
-        Type element = type.GetGenericArguments()[1];
         foreach (string key in after.Keys.Cast<string>().OrderBy(k => k, StringComparer.Ordinal))
         {
             bool missing = before == null || !before.Contains(key);
@@ -243,7 +265,19 @@ internal sealed class StateChangeWriter
             common -= suffix;
         }
 
-        for (int i = 0; i < common; i++)
+        int start = 0;
+        if (scalar && after is ITrackedList tracked && tracked.TryGetChanges(before, out var indices))
+        {
+            // Align the suffix first: a rewrite followed by an append can
+            // represent one insertion before the first recorded shift.
+            start = Math.Min(common, tracked.FirstShift);
+            foreach (int index in indices.Cast<int>().Where(i => i < start).OrderBy(i => i))
+            {
+                CompareValue(index.ToString(CultureInfo.InvariantCulture), element, before[index], after[index], false);
+            }
+        }
+
+        for (int i = start; i < common; i++)
         {
             CompareValue(i.ToString(CultureInfo.InvariantCulture), element, before[i], after[i], false);
         }

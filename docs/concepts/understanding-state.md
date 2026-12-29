@@ -178,8 +178,35 @@ If the successor already exists, use
 `StateChangeSet<CartState>.Capture(parent, successor)` instead. Both paths
 compare the final graphs, so reverting an edit leaves no trace. The tracked
 clone also retains the clone map to align shifted list elements. For example,
-the dequeue above need not rewrite every surviving item. Capture still walks
-the graph; it does not intercept writes. Discard the branch after capture.
+the dequeue above need not rewrite every surviving item. Discard the branch
+after capture.
+
+### Opting into collection tracking
+
+Ordinary `List<T>` and `Dictionary<TKey, TValue>` still work. To avoid comparing
+every scalar in a large collection, opt in one property at a time:
+
+```csharp
+public StateDictionary<string, string> Metadata { get; set; } = new();
+public StateList<int?> Scores { get; set; } = new();
+```
+
+These collections implement the dictionary and list interfaces, not every
+concrete BCL method. On a direct clone, the dictionary records touched keys;
+the list records written indices and where inserts or removals first shifted
+the sequence. Capture compares the final values, not a log of intermediate
+writes. Sequence alignment may still scan a suffix. If the parent changed,
+the collection was replaced, or a dictionary was cleared, capture can fall
+back to structural comparison.
+
+Cloning is still deep. Capture still visits state properties, and traverses
+collections of mutable objects because a write to `Items[0].Name` need not
+touch the list itself. Computing uncached hashes also visits the graph.
+Only branch from a stable parent; separate branches may be modified
+independently, not concurrently by multiple writers on the same branch.
+
+To run the longer seeded differential suite:
+`dotnet test Tests/Accordant.Tests --filter FullyQualifiedName~ExtendedCollectionFuzz`.
 
 Keep the parent stable (preferably frozen) and do not mutate either graph during
 capture. The change set holds neither graph. `Apply` checks the parent hash,

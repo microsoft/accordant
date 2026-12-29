@@ -280,7 +280,11 @@ internal sealed class NullableHandler : TypeKindHandler
     public override string GenerateClone(TypeInfo typeInfo, string valueExpr, string mapName)
     {
         var innerClone = TypeKindDispatch.Clone(typeInfo.InnerType!, $"{valueExpr}.Value", mapName);
-        return $"{valueExpr}.HasValue ? {innerClone} : null";
+        // Preserve the nullable type in Select lambdas and the collection
+        // copy constructor path when no element needs a deep clone.
+        return innerClone == $"{valueExpr}.Value"
+            ? valueExpr
+            : $"{valueExpr}.HasValue ? {innerClone} : default({typeInfo.TypeName})";
     }
 
     public override void GenerateHash(StringBuilder sb, TypeInfo typeInfo, string valueExpr, string indent, int depth)

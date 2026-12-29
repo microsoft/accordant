@@ -299,27 +299,31 @@ public partial class StateSourceGenerator
     }
 
     /// <summary>
-    /// Checks if a type is System.Collections.Generic.Dictionary&lt;TKey, TValue&gt;
+    /// Checks for Dictionary&lt;TKey, TValue&gt; or StateDictionary&lt;TKey, TValue&gt;
     /// using metadata name instead of string display format.
     /// </summary>
     private static bool IsDictionaryType(INamedTypeSymbol type)
     {
         if (!type.IsGenericType) return false;
         var original = type.OriginalDefinition;
-        return original.MetadataName == "Dictionary`2" &&
-               original.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
+        return (original.MetadataName == "Dictionary`2" &&
+                original.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic") ||
+               (original.MetadataName == "StateDictionary`2" &&
+                original.ContainingNamespace?.ToDisplayString() == "Microsoft.Accordant");
     }
 
     /// <summary>
-    /// Checks if a type is System.Collections.Generic.List&lt;T&gt;
+    /// Checks for List&lt;T&gt; or StateList&lt;T&gt;
     /// using metadata name instead of string display format.
     /// </summary>
     private static bool IsListType(INamedTypeSymbol type)
     {
         if (!type.IsGenericType) return false;
         var original = type.OriginalDefinition;
-        return original.MetadataName == "List`1" &&
-               original.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
+        return (original.MetadataName == "List`1" &&
+                original.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic") ||
+               (original.MetadataName == "StateList`1" &&
+                original.ContainingNamespace?.ToDisplayString() == "Microsoft.Accordant");
     }
 
     /// <summary>
