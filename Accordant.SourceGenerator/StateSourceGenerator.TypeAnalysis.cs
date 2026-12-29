@@ -146,7 +146,8 @@ public partial class StateSourceGenerator
                     location));
             }
 
-            return (new TypeInfo(TypeKind.Dictionary, typeSymbol.ToDisplayString(), keyType, valueType), diagnostics);
+            return (new TypeInfo(TypeKind.Dictionary, typeSymbol.ToDisplayString(), keyType, valueType,
+                isTrackedDictionary: dictType.OriginalDefinition.MetadataName == "StateDictionary`2"), diagnostics);
         }
 
         // 7b. Check for List<T>

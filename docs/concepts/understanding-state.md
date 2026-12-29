@@ -208,7 +208,11 @@ cheaper branching. Dictionary enumeration uses insertion slots, not hash order.
 Ordinary collections and mutable state elements still clone deeply. Capture
 visits state properties and traverses collections of mutable objects because
 a write to `Items[0].Name` need not touch the list itself. Computing uncached
-hashes also visits the graph.
+hashes also visits the graph. For ordinal tracked string-to-string maps,
+the first hash builds a sorted index shared by later forks. Subsequent
+writes update that index and hashing streams the same bytes as an ordinary
+map without sorting again. This is not a constant-time hash: it still reads
+all the entries and the index consumes additional memory.
 Only branch from a stable parent; separate branches may be modified
 independently, not concurrently by multiple writers on the same branch.
 

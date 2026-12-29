@@ -184,6 +184,7 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
     public WellKnownType WellKnownType { get; }
     public TypeInfo? InnerType { get; }
     public TypeInfo? SecondaryType { get; }
+    public bool IsTrackedDictionary { get; }
     public ImmutableArray<TypeInfo>? TupleElements { get; }
 
     /// <summary>
@@ -209,6 +210,12 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
         SecondaryType = secondaryType;
     }
 
+    public TypeInfo(TypeKind kind, string typeName, TypeInfo key, TypeInfo value, bool isTrackedDictionary)
+        : this(kind, typeName, key, value)
+    {
+        IsTrackedDictionary = isTrackedDictionary;
+    }
+
     public TypeInfo(TypeKind kind, string typeName, ImmutableArray<TypeInfo> tupleElements)
     {
         Kind = kind;
@@ -221,6 +228,7 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
         if (other is null) return false;
         if (Kind != other.Kind || TypeName != other.TypeName) return false;
         if (WellKnownType != other.WellKnownType) return false;
+        if (IsTrackedDictionary != other.IsTrackedDictionary) return false;
         if (!Equals(InnerType, other.InnerType)) return false;
         if (!Equals(SecondaryType, other.SecondaryType)) return false;
         // Compare TupleElements
@@ -241,6 +249,7 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
         {
             int hash = (Kind.GetHashCode() * 397) ^ (TypeName?.GetHashCode() ?? 0);
             hash = (hash * 397) ^ WellKnownType.GetHashCode();
+            hash = (hash * 397) ^ IsTrackedDictionary.GetHashCode();
             hash = (hash * 397) ^ (InnerType?.GetHashCode() ?? 0);
             hash = (hash * 397) ^ (SecondaryType?.GetHashCode() ?? 0);
             if (TupleElements.HasValue)

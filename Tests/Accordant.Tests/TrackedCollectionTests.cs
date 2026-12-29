@@ -6,6 +6,7 @@ namespace Microsoft.Accordant.Tests;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO.Hashing;
 using System.Linq;
 using System.Text.Json;
 using NUnit.Framework;
@@ -158,6 +159,51 @@ public class TrackedCollectionTests
         Assert.That(keys, Is.EquivalentTo(new[] { "key", "other" }));
         Assert.That(values, Is.EquivalentTo(new[] { "one", "two" }));
         AssertReplay(parent, child);
+    }
+
+    [Test]
+    public void BufferedHashMatchesOrdinaryEncodingAcrossForksAndBufferBoundaries()
+    {
+        var parent = new TrackedValues();
+        foreach (int length in new[] { 0, 1, 4085, 4090, 4091, 4092, 4096, 8193 })
+        {
+            parent.Labels[length.ToString()] = new string('x', length);
+        }
+
+        parent.Labels["\u00e9"] = "\U0001F680";
+        parent.Labels["e\u0301"] = null;
+        parent.Labels[""] = "\0";
+        AssertOrdinaryHash(parent.Labels);
+        var branch = (TrackedValues)parent.Clone();
+        branch.Labels[""] = "replaced";
+        branch.Labels.Remove("4091");
+        branch.Labels.Add("new", null);
+        AssertOrdinaryHash(branch.Labels);
+        AssertOrdinaryHash(parent.Labels);
+        AssertReplay(parent, branch);
+        var insensitive = new StateDictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Key"] = "old" };
+        AssertOrdinaryHash(insensitive);
+        insensitive["KEY"] = "new";
+        AssertOrdinaryHash(insensitive);
+    }
+
+    private static void AssertOrdinaryHash(StateDictionary<string, string> map)
+    {
+        var actual = new XxHash64();
+        var expected = new XxHash64();
+        StateDictionaryHash.AppendStringEntries(actual, map);
+        foreach (var pair in map.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            expected.Append(new byte[] { 1 });
+            State.AppendLengthPrefixedString(expected, pair.Key);
+            expected.Append(new byte[] { pair.Value == null ? (byte)0 : (byte)1 });
+            if (pair.Value != null)
+            {
+                State.AppendLengthPrefixedString(expected, pair.Value);
+            }
+        }
+
+        Assert.That(actual.GetCurrentHashAsUInt64(), Is.EqualTo(expected.GetCurrentHashAsUInt64()));
     }
 
     [Test]
@@ -403,6 +449,7 @@ public class TrackedCollectionTests
             Assert.That(parent.StringRepresentation(true), Is.EqualTo(sibling.StringRepresentation(true)), position);
             var delta = branch.Capture();
             var replay = StateChangeSet<TrackedValues>.FromJson(delta.ToJson()).Apply(parent);
+            AssertOrdinaryHash(child.Labels);
             Assert.That(replay.Labels, Is.EquivalentTo(labels), position);
             Assert.That(replay.Numbers, Is.EqualTo(numbers), position);
 

@@ -365,6 +365,13 @@ internal sealed class DictionaryHandler : TypeKindHandler
         StartNullCheckedHash(sb, indent, $"{valueExpr} != null");
         sb.AppendLine($"{indent}    hasher.Append(BitConverter.GetBytes({valueExpr}.Count));");
 
+        if (typeInfo.IsTrackedDictionary && keyType.Kind == TypeKind.String && valType.Kind == TypeKind.String)
+        {
+            sb.AppendLine($"{indent}    global::Microsoft.Accordant.StateDictionaryHash.AppendStringEntries(hasher, {valueExpr});");
+            EndNullCheckedHash(sb, indent);
+            return;
+        }
+
         // Sort keys for deterministic ordering
         var orderByClause = keyType.Kind == TypeKind.String
             ? $"{valueExpr}.OrderBy(x => x.Key, StringComparer.Ordinal)"

@@ -22,6 +22,9 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     private readonly ImmutableList<KeyValuePair<TKey, TValue>?>.Builder entries;
     private ImmutableStack<int> free = ImmutableStack<int>.Empty;
     private readonly CollectionChanges changes;
+    // Populated only by the generated string-map hash path. Never substitute
+    // hash order for the order seen by the model.
+    internal ImmutableSortedDictionary<TKey, TValue> HashOrder;
     private View<TKey> keys;
     private View<TValue> values;
 
@@ -52,6 +55,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
                 indices = original.indices.ToImmutable().ToBuilder();
                 entries = original.entries.ToImmutable().ToBuilder();
                 free = original.free;
+                HashOrder = original.HashOrder;
             }
         }
         else
@@ -80,6 +84,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
             {
                 // Retain the original key even when an equal spelling is used.
                 entries[index] = new KeyValuePair<TKey, TValue>(entries[index].Value.Key, value);
+                HashOrder = HashOrder?.SetItem(key, value);
             }
             else
             {
@@ -111,6 +116,8 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
             entries[slot] = pair;
             free = free.Pop();
         }
+
+        HashOrder = HashOrder?.Add(key, value);
     }
 
     public bool Remove(TKey key)
@@ -122,6 +129,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
 
         if (indices.Count == 1)
         {
+            HashOrder = null;
             indices.Clear();
             entries.Clear();
             free = ImmutableStack<int>.Empty;
@@ -130,6 +138,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         }
 
         indices.Remove(key);
+        HashOrder = HashOrder?.Remove(key);
         entries[index] = null;
         free = free.Push(index);
         changes.Record(key);
@@ -138,6 +147,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
 
     public void Clear()
     {
+        HashOrder = null;
         indices.Clear();
         entries.Clear();
         free = ImmutableStack<int>.Empty;
