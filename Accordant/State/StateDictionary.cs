@@ -22,7 +22,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     private readonly ImmutableList<KeyValuePair<TKey, TValue>?>.Builder entries;
     private ImmutableStack<int> free = ImmutableStack<int>.Empty;
     private readonly CollectionChanges changes;
-    // Populated only by the generated string-map hash path. Never substitute
+    // Populated only by generated ordinal map hash paths. Never substitute
     // hash order for the order seen by the model.
     internal ImmutableSortedDictionary<TKey, TValue> HashOrder;
     private View<TKey> keys;
@@ -221,7 +221,11 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
             {
                 var value = scope == null ? Read(pair) : (TValue)(object)scope.FreezeSlot(Peek(pair));
                 if (value is State { IsSnapshot: false }) exposed?.Add(pair.Key);
-                if (!ReferenceEquals(value, pair.Value)) entries[i] = new KeyValuePair<TKey, TValue>(pair.Key, value);
+                if (!ReferenceEquals(value, pair.Value))
+                {
+                    entries[i] = new KeyValuePair<TKey, TValue>(pair.Key, value);
+                    HashOrder = HashOrder?.SetItem(pair.Key, value);
+                }
             }
         }
 
@@ -259,6 +263,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     private TValue Inherited(TValue value) => parentReads == null ? value : parentReads.Read(value, false);
 
     BranchMap IBranchCollection.Owner => branch;
+    internal TValue HashValue(TValue value) => reads == null ? value : reads.Read(value, false);
     object IBranchCollection.Peek(object key) => Peek(entries[indices[(TKey)key]].Value);
 
     private object Peek(KeyValuePair<TKey, TValue> pair)
@@ -267,7 +272,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         return branch == null || assigned.Contains(pair.Key) ? pair.Value : branch.Peek(Inherited(pair.Value));
     }
 
-    private IEnumerable<KeyValuePair<TKey, TValue>> RawEntries()
+    internal IEnumerable<KeyValuePair<TKey, TValue>> RawEntries()
     {
         foreach (var entry in entries)
         {

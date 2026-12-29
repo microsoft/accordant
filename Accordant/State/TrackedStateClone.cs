@@ -37,4 +37,10 @@ public sealed class TrackedStateClone<TState> where TState : State
 
     /// <summary>Captures the current net changes, without consuming the branch.</summary>
     public StateChangeSet<TState> Capture() => StateChangeSet<TState>.Capture(parent, Value, clones);
+
+    /// <summary>
+    /// Finalizes a private branch. A changed value is frozen for transition use;
+    /// discard the branch on failure or when no edits were produced.
+    /// </summary>
+    public StateChangeSet<TState> CaptureForTransition() => StateChangeSet<TState>.Capture(parent, Value, clones, true);
 }

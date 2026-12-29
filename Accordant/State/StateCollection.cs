@@ -5,6 +5,7 @@ namespace Microsoft.Accordant;
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.IO;
 using System.IO.Hashing;
@@ -172,6 +173,29 @@ public static class StateCollection
     public static void AppendEntries<T>(XxHash64 hasher, Dictionary<object, int> visited, StateDictionary<string, T> map)
         where T : State
     {
+        if (visited is HashVisits && map.CanDefer && map.Count != 0 &&
+            (ReferenceEquals(map.Comparer, StringComparer.Ordinal) ||
+             ReferenceEquals(map.Comparer, EqualityComparer<string>.Default)))
+        {
+            var ordered = Volatile.Read(ref map.HashOrder);
+            if (ordered == null)
+            {
+                ordered = map.RawEntries().ToImmutableSortedDictionary(StringComparer.Ordinal, ReferenceEqualityComparer.Instance);
+                Interlocked.CompareExchange(ref map.HashOrder, ordered, null);
+            }
+
+            foreach (var pair in ordered)
+            {
+                hasher.Append(NonNull);
+                State.AppendLengthPrefixedString(hasher, pair.Key);
+                // Persistent slots may be shared across sibling graphs. Resolve
+                // the graph-local identity without a second key lookup.
+                Append(hasher, visited, map.HashValue(pair.Value));
+            }
+
+            return;
+        }
+
         foreach (string key in map.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
             hasher.Append(NonNull);

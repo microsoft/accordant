@@ -30,16 +30,40 @@ public sealed class StateChangeSet<TState> where TState : State
         Capture(parent, successor, null);
 
     internal static StateChangeSet<TState> Capture(TState parent, TState successor, Dictionary<object, object> clones)
+        => Capture(parent, successor, clones, false);
+
+    /// <summary>
+    /// Captures a private transition. A changed successor is frozen with
+    /// <see cref="State.FreezeForTransition"/>; discard it if capture fails.
+    /// For zero edits retain the parent and discard the candidate.
+    /// </summary>
+    public static StateChangeSet<TState> CaptureForTransition(TState parent, TState successor)
+        => Capture(parent, successor, null, true);
+
+    internal static StateChangeSet<TState> Capture(TState parent, TState successor, Dictionary<object, object> clones, bool transition)
     {
         CheckRoot(parent, nameof(parent));
         CheckRoot(successor, nameof(successor));
+        // Detaching a branch during freeze loses its sparse journal provenance.
+        // Compare first, then hash the frozen result once for this and the next commit.
+        var before = parent.GetStateHash();
+        var after = transition ? before : successor.GetStateHash();
+        var edits = transition && ReferenceEquals(parent, successor)
+            ? new List<StateEdit>()
+            : new StateChangeWriter(clones).Compare(parent, successor);
+        if (transition && edits.Count != 0)
+        {
+            successor.FreezeForTransition();
+            after = successor.GetStateHash();
+        }
+
         return new StateChangeSet<TState>(new Document
         {
             Version = 1,
             Root = State.GetStableTypeName(typeof(TState)),
-            Before = parent.GetStateHash(),
-            After = successor.GetStateHash(),
-            Edits = new StateChangeWriter(clones).Compare(parent, successor)
+            Before = before,
+            After = after,
+            Edits = edits
         });
     }
 
@@ -49,7 +73,15 @@ public sealed class StateChangeSet<TState> where TState : State
     /// checks, not authentication; only read trusted change sets. A frozen
     /// parent must remain frozen while the result can defer leaf copies.
     /// </summary>
-    public TState Apply(TState parent)
+    public TState Apply(TState parent) => Apply(parent, false);
+
+    /// <summary>
+    /// Verifies both hashes like Apply, freezing the result for continued
+    /// private replay before hashing so it can serve as the next parent.
+    /// </summary>
+    public TState ApplyForTransition(TState parent) => Apply(parent, true);
+
+    private TState Apply(TState parent, bool transition)
     {
         CheckRoot(parent, nameof(parent));
         if (parent.GetStateHash() != document.Before)
@@ -58,6 +90,11 @@ public sealed class StateChangeSet<TState> where TState : State
         }
 
         var result = ApplyEdits(parent);
+        if (transition)
+        {
+            result.FreezeForTransition();
+        }
+
         if (result.GetStateHash() != document.After)
         {
             throw new InvalidOperationException("The reconstructed state does not match the captured successor.");

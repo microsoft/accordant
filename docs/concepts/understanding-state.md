@@ -247,6 +247,16 @@ tracked tree forks reuse untouched private slots. They inspect assigned and
 exposed rows and isolate the previous generation's public rows. Aliased
 graphs and cycles retain full traversal to preserve identity.
 
+For a private journal, call `branch.CaptureForTransition()` (or
+`StateChangeSet<T>.CaptureForTransition(parent, successor)` for a non-branch
+successor). Comparison runs before freeze detaches the mutation journal.
+If `Count` is zero, discard the candidate and retain the parent. Otherwise
+the candidate is now transition-frozen and its verified-on-replay hash is
+cached for the next commit. Publish only after persistence succeeds. Use
+`ApplyForTransition(parent)` to verify both hashes and return a transition-
+frozen successor during recovery. Ordinary `Capture()` and `Apply()` do
+not freeze the successor.
+
 Computing uncached hashes still visits the graph. For deferred generated
 leaves with scalar fields, arrays, lists and ordinary dictionaries, hashing
 incrementally reuses the encoded field bytes of unchanged leaves. This
@@ -257,7 +267,7 @@ IDs are always assigned in traversal order, so hashes and persisted change
 sets use the same XxHash64 byte stream as eager clones. All bytes still pass
 through the hasher; this is not a changed-rows-only hash.
 
-For ordinal tracked string-to-string maps,
+For ordinal tracked string-to-string maps and frozen tracked leaf maps,
 the first hash builds a sorted index shared by later forks. Subsequent
 writes update that index and hashing streams the same bytes as an ordinary
 map without sorting again. This is not a constant-time hash: it still reads
