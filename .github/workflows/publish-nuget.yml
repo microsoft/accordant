@@ -1,0 +1,84 @@
+# Publishes the signed .nupkg files attached to a GitHub Release to nuget.org.
+# Packages are built and signed by the maintainers; this workflow never rebuilds them.
+# Authentication uses nuget.org Trusted Publishing (OIDC), so no API key is stored anywhere.
+# See RELEASING.md.
+
+name: Publish to nuget.org
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch: # Re-run for an existing release: choose the release tag under "Use workflow from".
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-nuget
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: nuget-release
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Check release tag
+        id: tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$REF_TYPE" != "tag" || ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Must run on a release tag like v1.2.3 (got $REF_TYPE '$TAG')."
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir packages
+
+      - name: Check package set and versions
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          expected=("Microsoft.Accordant.$VERSION.nupkg" "Microsoft.Accordant.Cli.$VERSION.nupkg")
+          actual=$(cd packages && ls -1 *.nupkg | sort)
+          wanted=$(printf '%s\n' "${expected[@]}" | sort)
+          if [[ "$actual" != "$wanted" ]]; then
+            echo "::error::Release assets do not match tag version $VERSION."
+            echo "Expected:"; echo "$wanted"
+            echo "Found:"; echo "$actual"
+            exit 1
+          fi
+
+      - name: Verify package signatures
+        run: |
+          for pkg in packages/*.nupkg; do
+            dotnet nuget verify --all "$pkg"
+          done
+
+      - name: Get short-lived nuget.org API key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push to nuget.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          for pkg in packages/*.nupkg; do
+            dotnet nuget push "$pkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
