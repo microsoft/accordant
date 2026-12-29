@@ -57,17 +57,36 @@ public sealed class StateChangeSet<TState> where TState : State
             throw new InvalidOperationException("The state does not match the change set's parent.");
         }
 
+        var result = ApplyEdits(parent);
+        if (result.GetStateHash() != document.After)
+        {
+            throw new InvalidOperationException("The reconstructed state does not match the captured successor.");
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Rebinds trusted edits after an additive schema change. The caller must
+    /// independently verify the old journal chain and schema compatibility:
+    /// hashes computed with the old fields cannot validate the new graph.
+    /// Use Apply for normal replay.
+    /// </summary>
+    public StateChangeSet<TState> RebaseForSchemaMigration(TState upgradedParent)
+    {
+        CheckRoot(upgradedParent, nameof(upgradedParent));
+        var successor = ApplyEdits(upgradedParent);
+        return Capture(upgradedParent, successor);
+    }
+
+    private TState ApplyEdits(TState parent)
+    {
         var result = parent.IsFrozen && parent.HasDeferredCollections
             ? (TState)parent.Clone(new BranchMap())
             : (TState)parent.Clone();
         foreach (var edit in document.Edits)
         {
             edit.Apply(result);
-        }
-
-        if (result.GetStateHash() != document.After)
-        {
-            throw new InvalidOperationException("The reconstructed state does not match the captured successor.");
         }
 
         return result;

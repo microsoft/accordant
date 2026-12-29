@@ -55,6 +55,22 @@ public class StateChangeSetTests
     }
 
     [Test]
+    public void OnlyExplicitMigrationCanRebindOldHashesAndPreserveAddedDefaults()
+    {
+        var original = new ChangeRoot();
+        var successor = new ChangeRoot { Selected = new ChangeNode { Name = "saved" } };
+        var old = StateChangeSet<ChangeRoot>.Capture(original, successor);
+        var upgraded = new ChangeRoot { Time = DateTime.UnixEpoch };
+        Assert.Throws<InvalidOperationException>(() => old.Apply(upgraded));
+        var rebound = old.RebaseForSchemaMigration(upgraded);
+        var result = StateChangeSet<ChangeRoot>.FromJson(rebound.ToJson()).Apply(upgraded);
+        Assert.That(result.Time, Is.EqualTo(upgraded.Time));
+        Assert.That(result.Selected.Name, Is.EqualTo("saved"));
+        Assert.That(upgraded.Selected, Is.Null);
+        Assert.Throws<InvalidOperationException>(() => rebound.Apply(original));
+    }
+
+    [Test]
     public void BranchesRemainIndependentAfterCapture()
     {
         var parent = new NestedDictState();
