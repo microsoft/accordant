@@ -161,6 +161,130 @@ public class TrackedCollectionTests
     }
 
     [Test]
+    public void SparseForksDoNotAllocateACopyOfEveryElement()
+    {
+        var parent = new TrackedValues();
+        for (int i = 0; i < 16384; i++)
+        {
+            parent.Labels.Add(i.ToString(), "old");
+            parent.Numbers.Add(i);
+        }
+
+        TrackedValues Fork()
+        {
+            var child = (TrackedValues)parent.Clone();
+            child.Labels["500"] = "new";
+            child.Numbers[500] = -1;
+            return child;
+        }
+
+        // Warm up code generation and publish the parent's persistent roots.
+        Fork();
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        var copy = Fork();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        // Even a single flat copy of just the int values would exceed this.
+        Assert.That(allocated, Is.LessThan(parent.Numbers.Count * sizeof(int)));
+        Assert.That(copy.Numbers[500], Is.EqualTo(-1));
+        Assert.That(copy.Labels["500"], Is.EqualTo("new"));
+        Assert.That(parent.Numbers[500], Is.EqualTo(500));
+        Assert.That(parent.Labels["500"], Is.EqualTo("old"));
+    }
+
+    [Test]
+    public void BothSidesOfAForkCanChangeAndKeepLiveViews()
+    {
+        var parent = new TrackedValues
+        {
+            Labels = { ["a"] = "1", ["b"] = "2", ["c"] = "3" },
+            Numbers = { 1, 2, 3 }
+        };
+        var keys = parent.Labels.Keys;
+        parent.Labels.Remove("b");
+        var child = (TrackedValues)parent.Clone();
+        var values = child.Labels.Values;
+        var grandchild = (TrackedValues)child.Clone();
+        child.Labels.Add("x", "child");
+        child.Numbers.RemoveAt(0);
+        parent.Labels.Add("y", "parent");
+        parent.Numbers.Insert(0, null);
+        Assert.That(keys.ToArray(), Is.EqualTo(new[] { "a", "y", "c" }));
+        Assert.That(values.ToArray(), Is.EqualTo(new[] { "1", "child", "3" }));
+        Assert.That(grandchild.Labels.Keys.ToArray(), Is.EqualTo(new[] { "a", "c" }));
+        Assert.That(grandchild.Numbers, Is.EqualTo(new[] { 1, 2, 3 }));
+        Assert.That(child.Numbers, Is.EqualTo(new[] { 2, 3 }));
+        Assert.That(parent.Numbers, Is.EqualTo(new int?[] { null, 1, 2, 3 }));
+        child.Labels.Clear();
+        child.Numbers.Clear();
+        Assert.That(values, Is.Empty);
+        AssertReplay(grandchild, child);
+        AssertReplay(grandchild, parent);
+    }
+
+    private sealed class CollisionComparer : IEqualityComparer<string>
+    {
+        public bool Equals(string x, string y) => StringComparer.OrdinalIgnoreCase.Equals(x, y);
+        public int GetHashCode(string obj) => 1;
+    }
+
+    [Test]
+    public void CollisionsAndSlotReuseMatchDictionaryEnumerationAndCopyContracts()
+    {
+        var comparer = new CollisionComparer();
+        var ordinary = new Dictionary<string, string>(comparer);
+        var tracked = new StateDictionary<string, string>(comparer);
+        var random = new Random(1093);
+        for (int i = 0; i < 1000; i++)
+        {
+            string key = (random.Next(2) == 0 ? "k" : "K") + random.Next(17);
+            if (random.Next(3) == 0)
+            {
+                Assert.That(tracked.Remove(key), Is.EqualTo(ordinary.Remove(key)));
+            }
+            else
+            {
+                ordinary[key] = tracked[key] = i.ToString();
+            }
+
+            Assert.That(tracked.ToArray(), Is.EqualTo(ordinary.ToArray()), $"operation {i}");
+        }
+
+        var entries = new DictionaryEntry[tracked.Count + 1];
+        ((ICollection)tracked).CopyTo(entries, 1);
+        var iterator = ((IDictionary)tracked).GetEnumerator();
+        Assert.Throws<InvalidOperationException>(() => _ = iterator.Entry);
+        foreach (var pair in ordinary)
+        {
+            Assert.That(iterator.MoveNext(), Is.True);
+            Assert.That(iterator.Key, Is.EqualTo(pair.Key));
+            Assert.That(iterator.Value, Is.EqualTo(pair.Value));
+        }
+
+        Assert.That(iterator.MoveNext(), Is.False);
+        iterator.Reset();
+        Assert.That(iterator.MoveNext(), Is.True);
+        Assert.That(iterator.Entry, Is.EqualTo(entries[1]));
+        Assert.That(entries.Skip(1).Select(e => e.Key), Is.EqualTo(ordinary.Keys));
+    }
+
+    [Test]
+    public void EqualValuesWithDifferentRepresentationsAreNotDroppedByPersistentStorage()
+    {
+        var original = new DateTime(123, DateTimeKind.Unspecified);
+        var replacement = DateTime.SpecifyKind(original, DateTimeKind.Utc);
+        var map = new StateDictionary<string, DateTime> { ["time"] = original };
+        var list = new StateList<DateTime> { original };
+        var mapCopy = new StateDictionary<string, DateTime>(map, map.Comparer);
+        var listCopy = new StateList<DateTime>(list);
+        mapCopy["time"] = replacement;
+        listCopy[0] = replacement;
+        Assert.That(mapCopy["time"].Kind, Is.EqualTo(DateTimeKind.Utc));
+        Assert.That(listCopy[0].Kind, Is.EqualTo(DateTimeKind.Utc));
+        Assert.That(map["time"].Kind, Is.EqualTo(DateTimeKind.Unspecified));
+        Assert.That(list[0].Kind, Is.EqualTo(DateTimeKind.Unspecified));
+    }
+
+    [Test]
     public void ConcurrentSiblingBranchesCanShareAFrozenParent()
     {
         var parent = new TrackedValues { Numbers = { 1 }, Labels = { ["x"] = "parent" } };

@@ -199,9 +199,16 @@ writes. Sequence alignment may still scan a suffix. If the parent changed,
 the collection was replaced, or a dictionary was cleared, capture can fall
 back to structural comparison.
 
-Cloning is still deep. Capture still visits state properties, and traverses
-collections of mutable objects because a write to `Items[0].Name` need not
-touch the list itself. Computing uncached hashes also visits the graph.
+On a generated clone, scalar `StateList` and `StateDictionary` properties
+share immutable tree nodes. Each side gets an independent builder. The first
+fork publishes the current tree, and writes copy affected paths rather than
+the entire collection. This trades extra storage and tree lookups for
+cheaper branching. Dictionary enumeration uses insertion slots, not hash order.
+
+Ordinary collections and mutable state elements still clone deeply. Capture
+visits state properties and traverses collections of mutable objects because
+a write to `Items[0].Name` need not touch the list itself. Computing uncached
+hashes also visits the graph.
 Only branch from a stable parent; separate branches may be modified
 independently, not concurrently by multiple writers on the same branch.
 
