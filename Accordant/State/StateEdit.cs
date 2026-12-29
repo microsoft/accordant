@@ -111,6 +111,12 @@ internal sealed class StateEdit
                 var target = Value.Deserialize<string[]>();
                 return Navigate(root, target, target.Length);
             case "set":
+                // Older change sets wrote shared byte lists as JSON number arrays.
+                if (type == typeof(List<byte>) && Value.ValueKind == JsonValueKind.String)
+                {
+                    return new List<byte>(Value.GetBytesFromBase64());
+                }
+
                 return Value.Deserialize(type);
             default:
                 throw new JsonException("Invalid state edit.");

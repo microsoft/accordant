@@ -187,9 +187,13 @@ public class StateChangeSetTests
         var child = (SharedBytesState)parent.Clone();
         child.Counter++;
         Assert.That(Replay(parent, child).Data, Is.SameAs(parent.Data));
+        child.Counter = parent.Counter;
         child.Data = new() { 3, 4 };
         Assert.That(Replay(parent, child).Data, Is.Not.SameAs(child.Data));
         var json = JsonNode.Parse(StateChangeSet<SharedBytesState>.Capture(parent, child).ToJson());
+        Assert.That(json["Edits"][0]["Value"].GetValue<string>(), Is.EqualTo("AwQ="));
+        json["Edits"][0]["Value"] = new JsonArray(3, 4);
+        Assert.That(StateChangeSet<SharedBytesState>.FromJson(json.ToJsonString()).Apply(parent).Data, Is.EqualTo(child.Data));
         json["Edits"][0]["Path"] = new JsonArray("Data", "0");
         Assert.Throws<JsonException>(() => StateChangeSet<SharedBytesState>.FromJson(json.ToJsonString()).Apply(parent));
         Assert.That(parent.Data, Is.EqualTo(new byte[] { 1, 2 }));

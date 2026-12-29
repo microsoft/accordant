@@ -46,7 +46,7 @@ internal sealed class StateChangeWriter
             if (!ReferenceEquals(before, after) &&
                 (before == null || !((IEnumerable<byte>)before).SequenceEqual((IEnumerable<byte>)after)))
             {
-                Emit("set", JsonSerializer.SerializeToElement(after, type));
+                Emit("set", JsonSerializer.SerializeToElement(after is List<byte> bytes ? bytes.ToArray() : (byte[])after));
             }
         }
         else if (IsScalar(type))

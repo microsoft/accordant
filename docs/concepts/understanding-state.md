@@ -268,19 +268,28 @@ edits a fresh clone, checks the result hash and returns it unfrozen. It never
 runs an operation, trigger or choice function. Only load trusted documents:
 the hashes are consistency checks, not authentication.
 
+For synchronous `ThenState` execution, `TrackedTransition.Generate` returns
+the selected fork when available. Use its `Capture()` only if the final
+successor is still that fork; otherwise compare the actual final state using
+`StateChangeSet<T>.Capture`. Map-based transitions retain eager semantics.
+
 Version 1 targets generated `State` classes with read/write properties,
 primitive values, strings, enums, decimal, GUIDs, `DateTime`, `DateTimeOffset`,
 `TimeSpan`, nullable scalars, lists and ordinal string-keyed dictionaries.
 State references can be shared or cyclic. Register newly constructed derived
 states with `[JsonDerivedType]` on the declared type. Byte arrays and
-`[SharedState]` byte lists are replaced as units; never mutate shared data in
+`[SharedState]` byte lists are replaced as base64 units (older number arrays
+are still readable); never mutate shared data in
 place. Other collection types, tuples and arbitrary shared objects are not
 supported. Use the concrete root type.
 
 The format uses property names, dictionary keys and list indices, not assembly
 versions. It requires compatible state hashes. Adding a property can change
 those hashes even with a default value; migrate or rebaseline before replaying
-across such a schema change. Dense changes can exceed a full snapshot in size.
+across such a schema change. `RebaseForSchemaMigration` reapplies trusted
+edits against the upgraded parent and creates new checks. It cannot verify
+the old hashes: independently check the old journal, its hash chain and the
+additive schema change first. Dense changes can exceed a full snapshot in size.
 
 ## Next Steps
 
