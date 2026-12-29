@@ -97,6 +97,56 @@ public class DeferredBranchTests
     }
 
     [Test]
+    public void WarmTransitionTreesTrackShiftedExposuresAndReusedDictionarySlots()
+    {
+        var parent = new BranchTable();
+        for (int i = 0; i < 32; i++)
+        {
+            parent.Rows.Add(i.ToString(), new BranchRow());
+            parent.Queue.Add(new BranchRow());
+        }
+
+        var eager = (BranchTable)parent.Clone();
+        parent.FreezeForTransition();
+        for (int generation = 0; generation < 40; generation++)
+        {
+            var branch = new TrackedStateClone<BranchTable>(parent);
+            var key = (generation % 32).ToString();
+            void Edit(BranchTable table)
+            {
+                var row = table.Queue[10];
+                table.Queue.Insert(0, new BranchRow());
+                table.Queue.RemoveAt(20);
+                row.Properties[key] = "shifted";
+                table.Rows[key].Properties[key] = "edited";
+                string replaced = ((generation + 5) % 32).ToString();
+                table.Rows.Remove(replaced);
+                table.Rows.Add(replaced, new BranchRow());
+            }
+
+            Edit(eager);
+            BranchRow.Created = 0;
+            Edit(branch.Value);
+            var delta = branch.Capture();
+            branch.Value.FreezeForTransition();
+            if (generation > 0)
+            {
+                // Four new or exposed rows and at most four public rows
+                // from the previous generation requiring private copies.
+                Assert.That(BranchRow.Created, Is.LessThanOrEqualTo(8));
+            }
+
+            var replica = delta.Apply(parent);
+            replica.FreezeForTransition();
+            Assert.That(replica.GetStateHash(), Is.EqualTo(eager.GetStateHash()));
+            Assert.That(branch.Value.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()));
+            Assert.That(branch.Value.Queue[11].IsFrozen, Is.True);
+            Assert.That(branch.Value.Rows[key].IsFrozen, Is.True);
+            parent = branch.Value;
+        }
+    }
+
+    [Test]
     public void PersistentSlotsHaveDistinctIdentitiesWhenFrozenSiblingsAreComposed()
     {
         var root = new BranchTable();
