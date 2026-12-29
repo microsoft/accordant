@@ -89,7 +89,8 @@ internal sealed class StateChangeWriter
 
     private void CompareState(Type declared, State before, State after, object identity = null)
     {
-        identity ??= after;
+        before = before?.SnapshotIdentity ?? before;
+        identity ??= after.SnapshotIdentity ?? after;
         // A parent node can back just one successor node. If an alias splits,
         // materialize the second node; if nodes merge, link to the first path.
         if (visited.TryGetValue(identity, out var first))
@@ -134,6 +135,7 @@ internal sealed class StateChangeWriter
 
     private void CompareDictionary(Type type, IDictionary before, IDictionary after)
     {
+        object Original(string key) => before is IBranchCollection { Owner: null } branch ? branch.Peek(key) : before[key];
         if (after is Dictionary<string, string> strings && before is Dictionary<string, string> oldStrings)
         {
             CompareStrings(oldStrings, strings);
@@ -159,7 +161,7 @@ internal sealed class StateChangeWriter
                     if (after.Contains(key))
                     {
                         var value = after is IBranchCollection collection ? collection.Peek(key) : after[key];
-                        CompareValue(key, element, missing ? null : before[key], value, missing);
+                        CompareValue(key, element, missing ? null : Original(key), value, missing);
                     }
                     else if (!missing)
                     {
@@ -187,7 +189,7 @@ internal sealed class StateChangeWriter
         {
             bool missing = before == null || !before.Contains(key);
             var value = after is IBranchCollection branch ? branch.Peek(key) : after[key];
-            CompareValue(key, element, missing ? null : before[key], value, missing);
+            CompareValue(key, element, missing ? null : Original(key), value, missing);
         }
     }
 
@@ -246,6 +248,7 @@ internal sealed class StateChangeWriter
 
     private void CompareList(Type type, IList before, IList after)
     {
+        object Original(int index) => before is IBranchCollection { Owner: null } branch ? branch.Peek(index) : before[index];
         object Read(int index) => after is IBranchCollection branch ? branch.Peek(index) : after[index];
 
         if (before == null)
@@ -268,7 +271,8 @@ internal sealed class StateChangeWriter
         {
             while (suffix < common)
             {
-                object original = before[oldCount - suffix - 1];
+                object original = Original(oldCount - suffix - 1);
+                if (original is State { SnapshotIdentity: { } identity }) original = identity;
                 object current = Read(after.Count - suffix - 1);
                 bool matched = scalar ? SameScalar(original, current) :
                     original == null ? current == null :
@@ -293,13 +297,13 @@ internal sealed class StateChangeWriter
             start = Math.Min(common, tracked.FirstShift);
             foreach (int index in indices.Cast<int>().Where(i => i < start).OrderBy(i => i))
             {
-                CompareValue(index.ToString(CultureInfo.InvariantCulture), element, before[index], Read(index), false);
+                CompareValue(index.ToString(CultureInfo.InvariantCulture), element, Original(index), Read(index), false);
             }
         }
 
         for (int i = start; i < common; i++)
         {
-            CompareValue(i.ToString(CultureInfo.InvariantCulture), element, before[i], Read(i), false);
+            CompareValue(i.ToString(CultureInfo.InvariantCulture), element, Original(i), Read(i), false);
         }
 
         for (int i = oldCount - after.Count; i > 0; i--)
@@ -325,7 +329,7 @@ internal sealed class StateChangeWriter
             for (int i = suffix; i > 0; i--)
             {
                 CompareValue((after.Count - i).ToString(CultureInfo.InvariantCulture), element,
-                    before[oldCount - i], Read(after.Count - i), false);
+                    Original(oldCount - i), Read(after.Count - i), false);
             }
         }
     }

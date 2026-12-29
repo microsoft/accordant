@@ -20,6 +20,15 @@ public partial class BranchRow : State
 }
 
 [State]
+public partial class EncodingProbe : State
+{
+    [ThreadStatic]
+    public static int Reads;
+    public int Probe { get { Reads++; return 0; } set { } }
+    public string Value { get; set; }
+}
+
+[State]
 public partial class BranchTable : State
 {
     public StateDictionary<string, BranchRow> Rows { get; set; } = new();
@@ -54,6 +63,111 @@ public class DeferredBranchTests
 
         table.Freeze();
         return table;
+    }
+
+    [Test]
+    public void WarmForkOnlyEncodesExposedRows()
+    {
+        var parent = new TrackedTable<EncodingProbe>();
+        for (int i = 0; i < 32; i++) parent.Entities[i.ToString()] = new EncodingProbe();
+        parent.Freeze();
+        var first = new TrackedStateClone<TrackedTable<EncodingProbe>>(parent).Value;
+        var baseline = first.GetStateHash();
+        var second = new TrackedStateClone<TrackedTable<EncodingProbe>>(parent).Value;
+        EncodingProbe.Reads = 0;
+        Assert.That(second.GetStateHash(), Is.EqualTo(baseline));
+        Assert.That(EncodingProbe.Reads, Is.Zero);
+        second.Entities["0"].Value = "changed";
+        EncodingProbe.Reads = 0;
+        var changed = second.GetStateHash();
+        Assert.That(EncodingProbe.Reads, Is.EqualTo(1));
+        Assert.That(changed, Is.Not.EqualTo(baseline));
+        second.Entities["0"].Value = null;
+        Assert.That(second.GetStateHash(), Is.EqualTo(baseline));
+    }
+
+    [Test]
+    public void FrozenForksReusePrivatePayloadsButNeverExposeThem()
+    {
+        var parent = Create(64);
+        var first = new TrackedStateClone<BranchTable>(parent).Value;
+        first.Freeze();
+        var second = new TrackedStateClone<BranchTable>(parent).Value;
+        BranchRow.Created = 0;
+        second.Freeze();
+        var branch = new TrackedStateClone<BranchTable>(second);
+        Assert.That(branch.Capture().Count, Is.Zero);
+        branch.Value.Freeze();
+        Assert.That(branch.Value.GetStateHash(), Is.EqualTo(parent.GetStateHash()));
+        Assert.That(branch.Value.StringRepresentation(), Is.EqualTo(parent.StringRepresentation()));
+        Assert.That(BranchRow.Created, Is.Zero);
+
+        var row = second.Queue[1];
+        Assert.That(row.IsFrozen, Is.True);
+        Assert.That(second.Rows["1"], Is.SameAs(row));
+        Assert.That(BranchRow.Created, Is.EqualTo(1));
+        Assert.That(new StateList<BranchRow>(second.Queue)[1], Is.SameAs(row));
+        Assert.That(new StateDictionary<string, BranchRow>(second.Rows, second.Rows.Comparer)["1"], Is.SameAs(row));
+        Assert.That(first.Queue[1], Is.Not.SameAs(row));
+        Assert.That(branch.Value.Queue[1], Is.Not.SameAs(row));
+        row.Properties.Clear();
+        Assert.Throws<StateFrozenException>(() => second.ValidateNotMutated());
+        parent.ValidateNotMutated();
+        first.ValidateNotMutated();
+        branch.Value.ValidateNotMutated();
+    }
+
+    [Test]
+    public void ExposedFrozenCopiesKeepIdentityAcrossComposedGraphsAndConcurrentReads()
+    {
+        var parent = Create(8);
+        var fork = new TrackedStateClone<BranchTable>(parent).Value;
+        fork.Freeze();
+        var values = new BranchRow[64];
+        System.Threading.Tasks.Parallel.For(0, values.Length, i =>
+            values[i] = i % 2 == 0 ? fork.Queue[0] : fork.Rows["0"]);
+        Assert.That(values.All(v => ReferenceEquals(v, values[0])), Is.True);
+        var composed = new BranchTable { Rows = fork.Rows, Queue = fork.Queue, Selected = values[0] };
+        composed.Freeze();
+        var child = new TrackedStateClone<BranchTable>(composed);
+        Assert.That(child.Value.Queue[0], Is.SameAs(child.Value.Selected));
+        child.Value.Selected.Properties.Clear();
+        var copy = child.Capture().Apply(composed);
+        Assert.That(copy.Selected, Is.SameAs(copy.Rows["0"]));
+        Assert.That(copy.GetStateHash(), Is.EqualTo(child.Value.GetStateHash()));
+        var (eager, map) = composed.CloneWithMap<BranchTable>();
+        Assert.That(map[values[0]], Is.SameAs(eager.Rows["0"]));
+    }
+
+    [Test]
+    public void CachedLeafEncodingMatchesStreamingAcrossShiftsEditsAndBackReferences()
+    {
+        var parent = new BranchTable();
+        var row = new BranchRow { Properties = { ["α"] = new string('β', 9000), ["n"] = null } };
+        parent.Rows["\"\\"] = row;
+        parent.Queue.Add(row);
+        parent.Queue.Add(null);
+        parent.Freeze();
+        var eager = (BranchTable)parent.Clone();
+        for (int i = 0; i < 5; i++)
+        {
+            var child = new TrackedStateClone<BranchTable>(parent).Value;
+            Assert.That(child.GetStateHash(), Is.EqualTo(eager.GetStateHash()));
+            child.Queue.Insert(0, new BranchRow());
+            eager.Queue.Insert(0, new BranchRow());
+            Assert.That(child.GetStateHash(), Is.EqualTo(eager.GetStateHash()));
+            if (i == 3)
+            {
+                child.Rows["\"\\"].Properties.Remove("n");
+                eager.Rows["\"\\"].Properties.Remove("n");
+                Assert.That(child.GetStateHash(), Is.EqualTo(eager.GetStateHash()));
+            }
+
+            child.Freeze();
+            Assert.That(child.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()));
+            Assert.That(child.GetStateHash(), Is.EqualTo(eager.GetStateHash()));
+            parent = child;
+        }
     }
 
     [Test]

@@ -224,13 +224,29 @@ edit through a different path isn't missed. Hashing and capture can inspect
 unexposed leaves without cloning them.
 
 The parent must stay frozen. The branch can retain the parent and its clone
-map until the branch is frozen or discarded. Freezing a successor materializes
-the remaining leaves, as do ordinary model-facing reads of all values.
+map until the branch is frozen or discarded. The first successor freeze
+copies each still-inherited leaf into a private frozen template. Later forks
+reuse its payload and fingerprint, allocating a distinct identity per leaf
+per graph. This still walks the slots and builds the root fingerprint. A
+model-facing read of an inherited frozen row makes a frozen copy local to
+that graph, shared by every alias. Even mutations of ordinary dictionaries
+in that copy cannot affect siblings. As elsewhere, `[SharedState]` data must
+be immutable. Use `ValidateNotMutated()` to detect invalid frozen writes.
 `Apply()` also defers eligible leaves when replaying against a frozen parent.
 `Clone()`, `CloneWithMap()` and tracked clones of unfrozen parents still use
 eager state-object cloning. Ordinary collections don't opt in.
 
-Computing uncached hashes still visits the graph. For ordinal tracked string-to-string maps,
+Computing uncached hashes still visits the graph. For deferred generated
+leaves with scalar fields, arrays, lists and ordinary dictionaries, hashing
+incrementally reuses the encoded field bytes of unchanged leaves. This
+avoids re-sorting and re-encoding their contents but retains those bytes in
+memory. Exposed mutable rows are encoded afresh; shared-state members and
+tracked dictionaries inside leaves use the ordinary streaming path. Reference
+IDs are always assigned in traversal order, so hashes and persisted change
+sets use the same XxHash64 byte stream as eager clones. All bytes still pass
+through the hasher; this is not a changed-rows-only hash.
+
+For ordinal tracked string-to-string maps,
 the first hash builds a sorted index shared by later forks. Subsequent
 writes update that index and hashing streams the same bytes as an ordinary
 map without sorting again. This is not a constant-time hash: it still reads

@@ -23,19 +23,19 @@ public sealed class StateList<T> : Collection<T>, ITrackedList, ICollection, IBr
 
     public StateList(IEnumerable<T> items) : base(Copy(items)) => changes = new(items);
 
-    internal StateList(StateList<T> source, BranchMap branch) : base(new BranchList<T>(Copy(source), branch))
+    internal StateList(StateList<T> source, BranchMap branch) : base(new BranchList<T>(Copy(source, true), branch))
     {
         changes = new(source);
         ((BranchList<T>)Items).Changes = changes;
     }
 
-    internal void Detach() => (Items as BranchList<T>)?.Detach();
+    internal void Detach(FreezeVisits scope) => (Items as BranchList<T>)?.Detach(scope);
 
     BranchMap IBranchCollection.Owner => (Items as BranchList<T>)?.Owner;
     object IBranchCollection.Peek(object key) =>
         Items is BranchList<T> storage ? storage.Peek((int)key) : this[(int)key];
 
-    private static IList<T> Copy(IEnumerable<T> items)
+    private static IList<T> Copy(IEnumerable<T> items, bool fork = false)
     {
         if (items is StateList<T> source)
         {
@@ -43,7 +43,7 @@ public sealed class StateList<T> : Collection<T>, ITrackedList, ICollection, IBr
             // branches must not race while publishing the first snapshot.
             if (source.Items is BranchList<T> storage)
             {
-                if (!storage.IsDetached)
+                if (!storage.IsDetached || (!fork && storage.Reads != null))
                 {
                     return ImmutableList.CreateRange(items).ToBuilder();
                 }

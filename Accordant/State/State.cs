@@ -9,6 +9,7 @@ using System.IO.Hashing;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading;
 
 /// <summary>
 /// State class represents the state maintained by the user of a system to make sense
@@ -34,6 +35,30 @@ public abstract class State : IState
     private string _frozenFingerprint = null;
     internal bool FrozenTree { get; private set; }
     internal bool HasDeferredCollections { get; private set; }
+    private State snapshot;
+    internal State SnapshotIdentity;
+    internal byte[] EncodedFields;
+    internal State EncodingOwner => snapshot ?? this;
+    internal bool IsSnapshot { get; private set; }
+
+    internal State PrivateSnapshot()
+    {
+        var template = IsSnapshot ? this : Volatile.Read(ref snapshot);
+        if (template == null)
+        {
+            var copy = Clone(new Dictionary<object, object>(ReferenceEqualityComparer.Instance));
+            copy.Freeze();
+            copy.IsSnapshot = true;
+            copy.EncodedFields = Volatile.Read(ref EncodedFields);
+            template = Interlocked.CompareExchange(ref snapshot, copy, null) ?? copy;
+        }
+
+        // Distinct shells preserve identity even if two sibling collections
+        // later appear in one graph. Only their private payloads are shared.
+        var shell = (State)template.MemberwiseClone();
+        shell.snapshot = template.snapshot ?? template;
+        return shell;
+    }
 
     /// <summary>
     /// Indicates whether a state object is frozen (immutable).
@@ -88,6 +113,11 @@ public abstract class State : IState
     /// </summary>
     public State Clone(Dictionary<object, object> clonedMap)
     {
+        if (clonedMap is BranchMap && SnapshotIdentity != null)
+        {
+            return SnapshotIdentity.Clone(clonedMap);
+        }
+
         if (!clonedMap.ContainsKey(this))
         {
             CloneInternal(clonedMap);
@@ -145,7 +175,7 @@ public abstract class State : IState
         }
 
         var result = StringRepresentation(
-            objectPaths: new Dictionary<object, string>(ReferenceEqualityComparer.Instance),
+            objectPaths: new FingerprintVisits(),
             path: "$",
             forceRecompute: forceRecompute);
         Invariant.Assert(result != null);
@@ -175,12 +205,15 @@ public abstract class State : IState
         string path,
         bool forceRecompute)
     {
-        if (objectPaths.ContainsKey(this))
+        var identity = objectPaths is FingerprintVisits ? SnapshotIdentity ?? this : this;
+        if (objectPaths.ContainsKey(identity))
         {
-            return objectPaths[this];
+            return objectPaths[identity];
         }
 
-        objectPaths[this] = path;
+        objectPaths[identity] = path;
+
+        if (IsSnapshot && !forceRecompute) return _frozenFingerprint;
 
         return StringRepresentationInternal(objectPaths, path, forceRecompute);
     }
@@ -255,6 +288,11 @@ public abstract class State : IState
 
     internal void AppendWithIdentity(XxHash64 hasher, Dictionary<object, int> visited, object identity)
     {
+        if (visited is HashVisits && ReferenceEquals(identity, this) && SnapshotIdentity != null)
+        {
+            identity = SnapshotIdentity;
+        }
+
         if (visited.TryGetValue(identity, out var refId))
         {
             // Already visited - append backref marker with reference ID
@@ -263,6 +301,10 @@ public abstract class State : IState
             return;
         }
         visited[identity] = visited.Count;  // Assign next reference ID
+        if (visited is HashVisits scope)
+        {
+            scope.CacheTarget = identity is InheritedLeaf || IsSnapshot ? this : null;
+        }
         AppendFieldHashes(hasher, visited);
     }
 

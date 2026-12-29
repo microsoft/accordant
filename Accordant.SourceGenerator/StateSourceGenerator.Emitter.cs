@@ -232,11 +232,22 @@ public partial class StateSourceGenerator
         StateClassInfo classInfo,
         string indent)
     {
+        bool leaf = classInfo.Properties.All(p => !p.SharedState.IsShared && IsEncodable(p.TypeInfo));
         sb.AppendLine($"{indent}protected override void AppendFieldHashes(XxHash64 hasher, Dictionary<object, int> visited)");
         sb.AppendLine($"{indent}{{");
+        if (leaf)
+        {
+            sb.AppendLine($"{indent}    if (!global::Microsoft.Accordant.StateCollection.BeginLeaf(this, hasher, visited, out var writer)) return;");
+            sb.AppendLine($"{indent}    WriteFields(writer);");
+            sb.AppendLine($"{indent}    writer.Complete();");
+            sb.AppendLine();
+            indent += "    ";
+            sb.AppendLine($"{indent}void WriteFields(global::Microsoft.Accordant.StateCollection.LeafWriter hasher)");
+            sb.AppendLine($"{indent}{{");
+        }
 
         // Include stable type name in hash for type differentiation
-        sb.AppendLine($"{indent}    global::Microsoft.Accordant.State.AppendLengthPrefixedString(hasher, global::Microsoft.Accordant.State.GetStableTypeName(GetType()));");
+        sb.AppendLine($"{indent}    global::Microsoft.Accordant.StateCollection.AppendString(hasher, global::Microsoft.Accordant.State.GetStableTypeName(GetType()));");
         sb.AppendLine();
 
         foreach (var prop in classInfo.Properties)
@@ -244,8 +255,21 @@ public partial class StateSourceGenerator
             GeneratePropertyHash(sb, prop, indent + "    ");
         }
 
+        if (leaf)
+        {
+            sb.AppendLine($"{indent}}}");
+            indent = indent.Substring(0, indent.Length - 4);
+        }
         sb.AppendLine($"{indent}}}");
     }
+
+    private static bool IsEncodable(TypeInfo type) => type.Kind switch
+    {
+        TypeKind.Primitive or TypeKind.String or TypeKind.Enum => true,
+        TypeKind.Array or TypeKind.List or TypeKind.Nullable => IsEncodable(type.InnerType!),
+        TypeKind.Dictionary => !type.IsTrackedDictionary && IsEncodable(type.InnerType!) && IsEncodable(type.SecondaryType!),
+        _ => false
+    };
 
     /// <summary>
     /// Generates the hash computation for a single property.
@@ -259,7 +283,7 @@ public partial class StateSourceGenerator
         var valueExpr = $"this.{escapedName}";
 
         // Include property name in hash for field ordering differentiation
-        sb.AppendLine($"{indent}global::Microsoft.Accordant.State.AppendLengthPrefixedString(hasher, \"{prop.Name}\");");
+        sb.AppendLine($"{indent}global::Microsoft.Accordant.StateCollection.AppendString(hasher, \"{prop.Name}\");");
 
         // [SharedState] properties use custom fingerprint method or default State hash
         if (prop.SharedState.IsShared)

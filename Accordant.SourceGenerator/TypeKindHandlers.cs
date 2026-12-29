@@ -240,7 +240,7 @@ internal sealed class StringHandler : TypeKindHandler
     public override void GenerateHash(StringBuilder sb, TypeInfo typeInfo, string valueExpr, string indent, int depth)
     {
         StartNullCheckedHash(sb, indent, $"{valueExpr} != null");
-        sb.AppendLine($"{indent}    global::Microsoft.Accordant.State.AppendLengthPrefixedString(hasher, {valueExpr});");
+        sb.AppendLine($"{indent}    global::Microsoft.Accordant.StateCollection.AppendString(hasher, {valueExpr});");
         EndNullCheckedHash(sb, indent);
     }
 
@@ -397,6 +397,9 @@ internal sealed class DictionaryHandler : TypeKindHandler
 
     public override string GenerateFingerprint(TypeInfo typeInfo, string valueExpr, string pathsName, string pathExpr)
     {
+        if (typeInfo.HasTrackedStateElements)
+            return $"global::Microsoft.Accordant.StateCollection.Fingerprint({valueExpr}, {pathsName}, {pathExpr}, forceRecompute)";
+
         var keyType = typeInfo.InnerType!;
         var valueType = typeInfo.SecondaryType!;
 
@@ -490,6 +493,9 @@ internal abstract class CollectionHandlerBase : TypeKindHandler
 
     public override string GenerateFingerprint(TypeInfo typeInfo, string valueExpr, string pathsName, string pathExpr)
     {
+        if (typeInfo.HasTrackedStateElements)
+            return $"global::Microsoft.Accordant.StateCollection.Fingerprint({valueExpr}, {pathsName}, {pathExpr}, forceRecompute)";
+
         var elementType = typeInfo.InnerType!;
         var elementFp = TypeKindDispatch.Fingerprint(elementType, "item", pathsName, $"{pathExpr} + \"[\" + i + \"]\"");
         return $"({valueExpr} == null ? \"null\" : \"[\" + string.Join(\", \", {valueExpr}.Select((item, i) => {elementFp})) + \"]\")";

@@ -28,6 +28,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     private View<TKey> keys;
     private View<TValue> values;
     private BranchMap branch;
+    private FrozenReads reads;
     private HashSet<TKey> assigned;
     internal bool CanDefer { get; set; }
 
@@ -41,6 +42,9 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     }
 
     public StateDictionary(IDictionary<TKey, TValue> source, IEqualityComparer<TKey> comparer)
+        : this(source, comparer, false) { }
+
+    internal StateDictionary(IDictionary<TKey, TValue> source, IEqualityComparer<TKey> comparer, bool fork)
     {
         if (source == null)
         {
@@ -50,7 +54,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         changes = new(source);
         comparer ??= EqualityComparer<TKey>.Default;
         if (source is StateDictionary<TKey, TValue> original && original.branch == null &&
-            ReferenceEquals(comparer, original.Comparer))
+            (fork || original.reads == null) && ReferenceEquals(comparer, original.Comparer))
         {
             // Snapshot publication can be concurrent on a stable parent.
             // Each branch gets its own mutable builders over immutable nodes.
@@ -156,6 +160,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
 
     public void Clear()
     {
+        reads = null;
         branch = null;
         assigned = null;
         HashOrder = null;
@@ -185,7 +190,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         assigned = new(Comparer);
     }
 
-    internal void Detach()
+    internal void Detach(FreezeVisits scope)
     {
         if (branch == null)
         {
@@ -198,16 +203,19 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         {
             if (entries[i] is KeyValuePair<TKey, TValue> pair)
             {
-                entries[i] = new KeyValuePair<TKey, TValue>(pair.Key, Read(pair));
+                var value = scope == null ? Read(pair) : (TValue)(object)scope.FreezeSlot(Peek(pair));
+                entries[i] = new KeyValuePair<TKey, TValue>(pair.Key, value);
             }
         }
 
         branch = null;
+        reads = scope?.Reads;
         assigned = null;
     }
 
     private TValue Read(KeyValuePair<TKey, TValue> pair)
     {
+        if (reads != null) return reads.Read(pair.Value, true);
         if (branch == null || assigned.Contains(pair.Key))
         {
             return pair.Value;
@@ -218,9 +226,11 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     }
 
     BranchMap IBranchCollection.Owner => branch;
-    object IBranchCollection.Peek(object key)
+    object IBranchCollection.Peek(object key) => Peek(entries[indices[(TKey)key]].Value);
+
+    private object Peek(KeyValuePair<TKey, TValue> pair)
     {
-        var pair = entries[indices[(TKey)key]].Value;
+        if (reads != null) return reads.Read(pair.Value, false);
         return branch == null || assigned.Contains(pair.Key) ? pair.Value : branch.Peek(pair.Value);
     }
 
@@ -239,7 +249,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     {
         foreach (var pair in RawEntries())
         {
-            yield return branch == null ? pair : new KeyValuePair<TKey, TValue>(pair.Key, Read(pair));
+            yield return branch == null && reads == null ? pair : new KeyValuePair<TKey, TValue>(pair.Key, Read(pair));
         }
     }
 

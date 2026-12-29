@@ -15,6 +15,7 @@ internal sealed class BranchList<T> : IList<T>
 {
     private readonly ImmutableList<T>.Builder items;
     private BranchMap branch;
+    internal FrozenReads Reads { get; private set; }
     private HashSet<int> assigned = new();
 
     internal BranchList(IList<T> items, BranchMap branch)
@@ -35,7 +36,7 @@ internal sealed class BranchList<T> : IList<T>
         }
     }
 
-    internal void Detach()
+    internal void Detach(FreezeVisits scope)
     {
         if (branch == null)
         {
@@ -46,18 +47,21 @@ internal sealed class BranchList<T> : IList<T>
         Changes.Invalidate();
         for (int i = 0; i < Count; i++)
         {
-            items[i] = this[i];
+            items[i] = scope == null ? this[i] : (T)(object)scope.FreezeSlot(Peek(i));
         }
 
         branch = null;
+        Reads = scope?.Reads;
         assigned = null;
     }
 
     internal object Peek(int index) =>
+        Reads != null ? Reads.Read(items[index], false) :
         branch == null || assigned.Contains(index) ? items[index] : branch.Peek(items[index]);
 
     private T Resolve(int index, T value)
     {
+        if (Reads != null) return Reads.Read(value, true);
         if (branch == null || assigned.Contains(index))
         {
             return value;
@@ -114,6 +118,7 @@ internal sealed class BranchList<T> : IList<T>
     public void Clear()
     {
         items.Clear();
+        Reads = null;
         branch = null;
         assigned = null;
     }

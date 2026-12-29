@@ -6,20 +6,77 @@ namespace Microsoft.Accordant;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.IO.Hashing;
 using System.Linq;
+using System.Text;
+using System.Threading;
 
 /// <summary>Support for generated clones, freezing and hashes of tracked state collections.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class StateCollection
 {
+    // A digest cannot be substituted into a streaming XxHash64. Cache the
+    // original bytes of context-free leaves, never reference IDs or paths.
+    public readonly struct LeafWriter
+    {
+        private readonly XxHash64 destination;
+        private readonly State cache;
+        private readonly MemoryStream buffer;
+
+        internal LeafWriter(XxHash64 destination, State cache)
+        {
+            this.destination = destination;
+            this.cache = cache;
+            buffer = cache == null ? null : new MemoryStream();
+        }
+
+        public void Append(byte[] bytes)
+        {
+            if (buffer == null) destination.Append(bytes);
+            else buffer.Write(bytes, 0, bytes.Length);
+        }
+
+        public void Complete()
+        {
+            if (buffer == null) return;
+            var bytes = buffer.ToArray();
+            Interlocked.CompareExchange(ref cache.EncodedFields, bytes, null);
+            destination.Append(bytes);
+        }
+    }
+
+    public static bool BeginLeaf(State leaf, XxHash64 destination, Dictionary<object, int> visited, out LeafWriter writer)
+    {
+        var cache = visited is HashVisits scope && ReferenceEquals(scope.CacheTarget, leaf) && leaf.IsFrozen
+            ? leaf.EncodingOwner : null;
+        if (cache != null && Volatile.Read(ref cache.EncodedFields) is byte[] bytes)
+        {
+            destination.Append(bytes);
+            writer = default;
+            return false;
+        }
+
+        writer = new LeafWriter(destination, cache);
+        return true;
+    }
+
+    public static void AppendString(LeafWriter writer, string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        writer.Append(BitConverter.GetBytes(bytes.Length));
+        writer.Append(bytes);
+    }
+
+    public static void AppendString(XxHash64 writer, string value) => State.AppendLengthPrefixedString(writer, value);
+
     public static StateDictionary<string, T> Clone<T>(StateDictionary<string, T> source, Dictionary<object, object> map)
         where T : State
     {
         if (source == null) return null;
         if (source.CanDefer && map is BranchMap branch)
         {
-            var result = new StateDictionary<string, T>(source, source.Comparer);
+            var result = new StateDictionary<string, T>(source, source.Comparer, true);
             result.Defer(branch);
             return result;
         }
@@ -46,15 +103,17 @@ public static class StateCollection
         where T : State
     {
         if (source == null) return;
-        source.Detach();
-        source.CanDefer = FreezeElements(source.Values, visited);
+        source.Detach(visited as FreezeVisits);
+        source.CanDefer = FreezeElements(visited is FreezeVisits
+            ? source.Keys.Select(k => (T)((IBranchCollection)source).Peek(k)) : source.Values, visited);
     }
 
     public static void Freeze<T>(StateList<T> source, HashSet<object> visited) where T : State
     {
         if (source == null) return;
-        source.Detach();
-        source.CanDefer = FreezeElements(source, visited);
+        source.Detach(visited as FreezeVisits);
+        source.CanDefer = FreezeElements(visited is FreezeVisits
+            ? Enumerable.Range(0, source.Count).Select(i => (T)((IBranchCollection)source).Peek(i)) : source, visited);
     }
 
     private static bool FreezeElements<T>(IEnumerable<T> values, HashSet<object> visited) where T : State
@@ -62,7 +121,14 @@ public static class StateCollection
         bool leaves = true;
         foreach (var value in values)
         {
-            value?.Freeze(visited);
+            if (value is { IsSnapshot: true } && visited is FreezeVisits traversal)
+            {
+                if (!visited.Add(value)) traversal.Repeated = true;
+            }
+            else
+            {
+                value?.Freeze(visited);
+            }
             leaves = leaves && (value == null || value.IsFrozen && BranchMap.IsLeaf(value));
         }
 
@@ -72,6 +138,31 @@ public static class StateCollection
         }
 
         return leaves;
+    }
+
+    public static string Fingerprint<T>(StateDictionary<string, T> map, Dictionary<object, string> paths,
+        string path, bool forceRecompute) where T : State
+    {
+        if (map == null) return "null";
+        return "{" + string.Join(", ", map.Keys.OrderBy(k => k, StringComparer.Ordinal).Select(key =>
+        {
+            var escaped = "\"" + key.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+            var value = paths is FingerprintVisits && ((IBranchCollection)map).Owner == null
+                ? (T)((IBranchCollection)map).Peek(key) : map[key];
+            return escaped + "=" + (value?.StringRepresentation(paths, path + "[" + escaped + "]", forceRecompute) ?? "null");
+        })) + "}";
+    }
+
+    public static string Fingerprint<T>(StateList<T> list, Dictionary<object, string> paths,
+        string path, bool forceRecompute) where T : State
+    {
+        if (list == null) return "null";
+        return "[" + string.Join(", ", Enumerable.Range(0, list.Count).Select(i =>
+        {
+            var value = paths is FingerprintVisits && ((IBranchCollection)list).Owner == null
+                ? (T)((IBranchCollection)list).Peek(i) : list[i];
+            return value?.StringRepresentation(paths, path + "[" + i + "]", forceRecompute) ?? "null";
+        })) + "]";
     }
 
     public static void AppendEntries<T>(XxHash64 hasher, Dictionary<object, int> visited, StateDictionary<string, T> map)
@@ -111,5 +202,6 @@ public static class StateCollection
 // identities to a map owned by GetStateHash itself.
 internal sealed class HashVisits : Dictionary<object, int>
 {
+    internal State CacheTarget;
     internal HashVisits() : base(BranchIdentityComparer.Instance) { }
 }

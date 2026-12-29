@@ -48,6 +48,7 @@ internal sealed class BranchMap : Dictionary<object, object>
     internal object Peek(object original)
     {
         if (original == null) return null;
+        if (original is State { SnapshotIdentity: { } identity }) original = identity;
         return TryGetValue(original, out var clone) ? clone : new InheritedLeaf(this, (State)original);
     }
 
@@ -94,4 +95,50 @@ internal sealed class FreezeVisits : HashSet<object>
     internal FreezeVisits() : base(ReferenceEqualityComparer.Instance) { }
     internal bool Repeated { get; set; }
     internal bool HasDeferredCollections { get; set; }
+    internal readonly FrozenReads Reads = new();
+
+    private readonly Dictionary<object, State> snapshots = new(BranchIdentityComparer.Instance);
+
+    internal State FreezeSlot(object slot)
+    {
+        if (slot is not InheritedLeaf leaf)
+        {
+            return (State)slot;
+        }
+
+        if (!snapshots.TryGetValue(leaf, out var snapshot))
+        {
+            snapshot = leaf.Source.PrivateSnapshot();
+            snapshots.Add(leaf, snapshot);
+        }
+
+        return snapshot;
+    }
+}
+
+// The backing snapshot is never returned to a model. Even a frozen model can
+// mutate an ordinary dictionary, so each graph needs its own public instance.
+internal sealed class FrozenReads
+{
+    private readonly Dictionary<object, object> copies = new(ReferenceEqualityComparer.Instance);
+
+    internal T Read<T>(T item, bool expose)
+    {
+        if (item is not State { IsSnapshot: true } snapshot) return item;
+        lock (copies)
+        {
+            if (copies.TryGetValue(snapshot, out var copy)) return (T)copy;
+            if (!expose) return item;
+            var result = snapshot.Clone(new Dictionary<object, object>(ReferenceEqualityComparer.Instance));
+            result.Freeze();
+            result.SnapshotIdentity = snapshot;
+            copies.Add(snapshot, result);
+            return (T)(object)result;
+        }
+    }
+}
+
+internal sealed class FingerprintVisits : Dictionary<object, string>
+{
+    internal FingerprintVisits() : base(ReferenceEqualityComparer.Instance) { }
 }
