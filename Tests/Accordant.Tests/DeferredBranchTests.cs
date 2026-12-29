@@ -28,6 +28,12 @@ public partial class BranchTable : State
 }
 
 [State]
+public partial class TrackedTable<T> : State where T : State
+{
+    public StateDictionary<string, T> Entities { get; set; } = new();
+}
+
+[State]
 public partial class CyclicTable : State
 {
     public StateDictionary<string, ChangeNode> Nodes { get; set; } = new();
@@ -48,6 +54,31 @@ public class DeferredBranchTests
 
         table.Freeze();
         return table;
+    }
+
+    [Test]
+    public void ReplayIntoFrozenGenericTableMaterializesOnlyModifiedRows()
+    {
+        var parent = new TrackedTable<BranchRow>();
+        for (int i = 0; i < 256; i++)
+        {
+            parent.Entities[i.ToString()] = new BranchRow();
+        }
+
+        parent.Freeze();
+        var branch = new TrackedStateClone<TrackedTable<BranchRow>>(parent);
+        branch.Value.Entities["12"].Properties["changed"] = "value";
+        branch.Value.Entities.Remove("50");
+        var delta = branch.Capture();
+        BranchRow.Created = 0;
+        var replay = StateChangeSet<TrackedTable<BranchRow>>.FromJson(delta.ToJson()).Apply(parent);
+        Assert.That(BranchRow.Created, Is.EqualTo(1));
+        Assert.That(replay.Entities.ContainsKey("50"), Is.False);
+        Assert.That(replay.Entities["12"].Properties["changed"], Is.EqualTo("value"));
+        replay.Entities["13"].Properties["changed"] = "later";
+        Assert.That(parent.Entities["13"].Properties, Is.Empty);
+        Assert.That(branch.Value.Entities["13"].Properties, Is.Empty);
+        Assert.That(BranchRow.Created, Is.EqualTo(3));
     }
 
     [Test]
@@ -257,6 +288,7 @@ public class DeferredBranchTests
     {
         var random = new Random(seed);
         var parent = Create(12);
+        var replica = Create(12);
         for (int step = 0; step < 128; step++)
         {
             var branch = new TrackedStateClone<BranchTable>(parent);
@@ -294,11 +326,15 @@ public class DeferredBranchTests
             string position = $"seed {seed}, step {step}";
             var delta = branch.Capture();
             Assert.That(branch.Value.GetStateHash(), Is.EqualTo(eager.GetStateHash()), position);
-            var copy = StateChangeSet<BranchTable>.FromJson(delta.ToJson()).Apply(parent);
-            Assert.That(copy.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), position);
+            var copy = StateChangeSet<BranchTable>.FromJson(delta.ToJson()).Apply(replica);
+            copy.Freeze();
             branch.Value.Freeze();
+            Assert.That(copy.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), position);
+            Assert.That(copy.GetStateHash(), Is.EqualTo(eager.GetStateHash()), position);
             Assert.That(branch.Value.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), position);
             parent.ValidateNotMutated();
+            replica.ValidateNotMutated();
+            replica = copy;
             parent = branch.Value;
         }
     }

@@ -33,6 +33,7 @@ public abstract class State : IState
     protected ulong? stateHash = null;
     private string _frozenFingerprint = null;
     internal bool FrozenTree { get; private set; }
+    internal bool HasDeferredCollections { get; private set; }
 
     /// <summary>
     /// Indicates whether a state object is frozen (immutable).
@@ -297,6 +298,7 @@ public abstract class State : IState
         var visited = new FreezeVisits();
         Freeze(visited);
         FrozenTree = !visited.Repeated;
+        HasDeferredCollections = visited.HasDeferredCollections;
     }
 
     public void Freeze(HashSet<object> visited)

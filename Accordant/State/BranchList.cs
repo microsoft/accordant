@@ -42,6 +42,8 @@ internal sealed class BranchList<T> : IList<T>
             return;
         }
 
+        // Do not retain a journal entry for every slot materialized by Freeze.
+        Changes.Invalidate();
         for (int i = 0; i < Count; i++)
         {
             items[i] = this[i];

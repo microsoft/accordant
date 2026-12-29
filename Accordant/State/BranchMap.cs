@@ -93,4 +93,5 @@ internal sealed class FreezeVisits : HashSet<object>
 {
     internal FreezeVisits() : base(ReferenceEqualityComparer.Instance) { }
     internal bool Repeated { get; set; }
+    internal bool HasDeferredCollections { get; set; }
 }

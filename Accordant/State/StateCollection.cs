@@ -66,6 +66,11 @@ public static class StateCollection
             leaves = leaves && (value == null || value.IsFrozen && BranchMap.IsLeaf(value));
         }
 
+        if (leaves && visited is FreezeVisits scope)
+        {
+            scope.HasDeferredCollections = true;
+        }
+
         return leaves;
     }
 

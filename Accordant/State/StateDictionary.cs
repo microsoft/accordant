@@ -192,6 +192,8 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
             return;
         }
 
+        // Detached state collections use graph comparison, not the exposure journal.
+        changes.Invalidate();
         for (int i = 0; i < entries.Count; i++)
         {
             if (entries[i] is KeyValuePair<TKey, TValue> pair)

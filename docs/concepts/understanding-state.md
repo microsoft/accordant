@@ -226,8 +226,9 @@ unexposed leaves without cloning them.
 The parent must stay frozen. The branch can retain the parent and its clone
 map until the branch is frozen or discarded. Freezing a successor materializes
 the remaining leaves, as do ordinary model-facing reads of all values.
-`Clone()`, `CloneWithMap()`, `Apply()` and tracked clones of unfrozen parents
-still use eager state-object cloning. Ordinary collections don't opt in.
+`Apply()` also defers eligible leaves when replaying against a frozen parent.
+`Clone()`, `CloneWithMap()` and tracked clones of unfrozen parents still use
+eager state-object cloning. Ordinary collections don't opt in.
 
 Computing uncached hashes still visits the graph. For ordinal tracked string-to-string maps,
 the first hash builds a sorted index shared by later forks. Subsequent
