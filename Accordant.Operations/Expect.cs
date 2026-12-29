@@ -277,7 +277,7 @@ public class ExpectedOutcomeBuilder<TResponse>
 
         _nextStateGenerator = (resp, currentState) =>
         {
-            var clone = (TState)currentState.Clone();
+            var clone = (TState)TrackedTransition.Clone(currentState);
             modifier(clone);
             return [clone];
         };
@@ -310,7 +310,7 @@ public class ExpectedOutcomeBuilder<TResponse>
 
         _nextStateGenerator = (resp, currentState) =>
         {
-            var clone = (TState)currentState.Clone();
+            var clone = (TState)TrackedTransition.Clone(currentState);
             modifier((TResponse)resp, clone);
             return [clone];
         };

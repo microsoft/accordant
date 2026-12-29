@@ -175,6 +175,28 @@ public class ExpectTests
     }
 
     [Test]
+    public void TrackedGenerationOnlyCapturesTheSelectedParentFork()
+    {
+        var parent = new CounterState(1);
+        parent.Freeze();
+        ExpectedOutcome outcome = Expect.That<int>(r => true, "always valid")
+            .ThenState<CounterState>(next => next.Value++);
+        CounterState Next() => (CounterState)outcome.NextStateGenerator(0, parent)[0];
+        var result = TrackedTransition.Generate(parent, Next, out var branch);
+        Assert.AreSame(result, branch.Value);
+        Assert.AreEqual(2, branch.Capture().Apply(parent).Value);
+        Assert.AreEqual(1, parent.Value);
+        var earlier = TrackedTransition.Generate(parent, () =>
+        {
+            var first = Next();
+            Next();
+            return first;
+        }, out var unmatched);
+        Assert.IsNull(unmatched);
+        Assert.AreEqual(2, StateChangeSet<CounterState>.Capture(parent, earlier).Apply(parent).Value);
+    }
+
+    [Test]
     public void Expect_ThenState_ActionBased_ClonesAndModifiesState()
     {
         var currentState = new CounterState(10);
