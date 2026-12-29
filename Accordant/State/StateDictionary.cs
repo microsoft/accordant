@@ -29,7 +29,11 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     private View<TValue> values;
     private BranchMap branch;
     private FrozenReads reads;
+    private FrozenReads parentReads;
     private HashSet<TKey> assigned;
+    // Frozen: public slots requiring isolation at the next fork. Mutable:
+    // those slots plus inherited rows exposed to the model.
+    private HashSet<TKey> pending;
     internal bool CanDefer { get; set; }
 
     public StateDictionary() : this(EqualityComparer<TKey>.Default) { }
@@ -64,6 +68,11 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
                 entries = original.entries.ToImmutable().ToBuilder();
                 free = original.free;
                 HashOrder = original.HashOrder;
+                if (fork)
+                {
+                    parentReads = original.reads?.SharedSlots;
+                    if (original.pending != null) pending = new(original.pending, comparer);
+                }
             }
         }
         else
@@ -140,6 +149,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         }
 
         assigned?.Remove(key);
+        pending?.Remove(key);
         if (indices.Count == 1)
         {
             HashOrder = null;
@@ -161,6 +171,8 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     public void Clear()
     {
         reads = null;
+        parentReads = null;
+        pending = null;
         branch = null;
         assigned = null;
         HashOrder = null;
@@ -188,29 +200,47 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     {
         branch = map;
         assigned = new(Comparer);
+        if (!map.Tree) pending = null;
     }
 
-    internal void Detach(FreezeVisits scope)
+    internal IEnumerable<TValue> Detach(FreezeVisits scope)
     {
         if (branch == null)
         {
-            return;
+            if (scope?.Transition != true) reads?.EnableValidation();
+            return null;
         }
 
         // Detached state collections use graph comparison, not the exposure journal.
         changes.Invalidate();
-        for (int i = 0; i < entries.Count; i++)
+        bool sparse = scope is { Transition: true } && pending != null;
+        var exposed = scope is { Transition: true } ? new HashSet<TKey>(Comparer) : null;
+        void DetachSlot(int i)
         {
             if (entries[i] is KeyValuePair<TKey, TValue> pair)
             {
                 var value = scope == null ? Read(pair) : (TValue)(object)scope.FreezeSlot(Peek(pair));
-                entries[i] = new KeyValuePair<TKey, TValue>(pair.Key, value);
+                if (value is State { IsSnapshot: false }) exposed?.Add(pair.Key);
+                if (!ReferenceEquals(value, pair.Value)) entries[i] = new KeyValuePair<TKey, TValue>(pair.Key, value);
             }
         }
 
+        if (sparse)
+        {
+            pending.UnionWith(assigned);
+            foreach (var key in pending) DetachSlot(indices[key]);
+        }
+        else
+        {
+            for (int i = 0; i < entries.Count; i++) DetachSlot(i);
+        }
+
         branch = null;
-        reads = scope?.Reads;
+        reads = sparse ? new FrozenReads(true, sharedSlots: true) : scope?.Reads;
+        parentReads = null;
+        pending = exposed;
         assigned = null;
+        return sparse ? exposed.Select(key => entries[indices[key]].Value.Value) : null;
     }
 
     private TValue Read(KeyValuePair<TKey, TValue> pair)
@@ -222,8 +252,11 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         }
 
         changes.Record(pair.Key);
-        return branch.Resolve(pair.Value);
+        pending?.Add(pair.Key);
+        return branch.Resolve(Inherited(pair.Value));
     }
+
+    private TValue Inherited(TValue value) => parentReads == null ? value : parentReads.Read(value, false);
 
     BranchMap IBranchCollection.Owner => branch;
     object IBranchCollection.Peek(object key) => Peek(entries[indices[(TKey)key]].Value);
@@ -231,7 +264,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     private object Peek(KeyValuePair<TKey, TValue> pair)
     {
         if (reads != null) return reads.Read(pair.Value, false);
-        return branch == null || assigned.Contains(pair.Key) ? pair.Value : branch.Peek(pair.Value);
+        return branch == null || assigned.Contains(pair.Key) ? pair.Value : branch.Peek(Inherited(pair.Value));
     }
 
     private IEnumerable<KeyValuePair<TKey, TValue>> RawEntries()

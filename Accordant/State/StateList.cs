@@ -23,13 +23,14 @@ public sealed class StateList<T> : Collection<T>, ITrackedList, ICollection, IBr
 
     public StateList(IEnumerable<T> items) : base(Copy(items)) => changes = new(items);
 
-    internal StateList(StateList<T> source, BranchMap branch) : base(new BranchList<T>(Copy(source, true), branch))
+    internal StateList(StateList<T> source, BranchMap branch)
+        : base(new BranchList<T>(Copy(source, true), branch, source.Items as BranchList<T>))
     {
         changes = new(source);
         ((BranchList<T>)Items).Changes = changes;
     }
 
-    internal void Detach(FreezeVisits scope) => (Items as BranchList<T>)?.Detach(scope);
+    internal IEnumerable<T> Detach(FreezeVisits scope) => (Items as BranchList<T>)?.Detach(scope);
 
     BranchMap IBranchCollection.Owner => (Items as BranchList<T>)?.Owner;
     object IBranchCollection.Peek(object key) =>

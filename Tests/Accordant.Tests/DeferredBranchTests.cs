@@ -66,6 +66,72 @@ public class DeferredBranchTests
     }
 
     [Test]
+    public void TransitionFreezeDoesNotFingerprintEvenOnPrivateSnapshotReads()
+    {
+        var parent = new TrackedTable<EncodingProbe>();
+        for (int i = 0; i < 64; i++) parent.Entities[i.ToString()] = new EncodingProbe();
+        EncodingProbe.Reads = 0;
+        parent.FreezeForTransition();
+        Assert.That(EncodingProbe.Reads, Is.Zero);
+        Assert.Throws<InvalidOperationException>(parent.ValidateNotMutated);
+        Assert.Throws<InvalidOperationException>(parent.Entities["0"].ValidateNotMutated);
+
+        var first = new TrackedStateClone<TrackedTable<EncodingProbe>>(parent).Value;
+        first.FreezeForTransition();
+        Assert.That(EncodingProbe.Reads, Is.EqualTo(64)); // one private copy per leaf
+        var second = new TrackedStateClone<TrackedTable<EncodingProbe>>(first).Value;
+        EncodingProbe.Reads = 0;
+        second.FreezeForTransition();
+        Assert.That(EncodingProbe.Reads, Is.Zero);
+        var row = second.Entities["1"];
+        Assert.That(EncodingProbe.Reads, Is.EqualTo(1));
+        Assert.Throws<InvalidOperationException>(row.ValidateNotMutated);
+        Assert.That(second.StringRepresentation(), Is.EqualTo(parent.StringRepresentation()));
+        second.Freeze();
+        second.ValidateNotMutated();
+        row.ValidateNotMutated();
+        second.Entities["2"].ValidateNotMutated();
+        row.Value = "bad";
+        Assert.Throws<StateFrozenException>(second.ValidateNotMutated);
+        Assert.Throws<StateFrozenException>(row.ValidateNotMutated);
+    }
+
+    [Test]
+    public void PersistentSlotsHaveDistinctIdentitiesWhenFrozenSiblingsAreComposed()
+    {
+        var root = new BranchTable();
+        for (int i = 0; i < 12; i++) root.Queue.Add(new BranchRow());
+        root.FreezeForTransition();
+        BranchTable Fork(BranchTable parent)
+        {
+            var child = new TrackedStateClone<BranchTable>(parent).Value;
+            child.FreezeForTransition();
+            return child;
+        }
+
+        var warm = Fork(root);
+        var left = Fork(warm);
+        var right = Fork(warm);
+        var joined = new BranchTable { Selected = left.Queue[1], Queue = right.Queue };
+        joined.Rows.Add("right", right.Queue[1]);
+        joined.FreezeForTransition();
+        var (eager, map) = joined.CloneWithMap<BranchTable>();
+        Assert.That(map[left.Queue[1]], Is.SameAs(eager.Selected));
+        Assert.That(map[right.Queue[1]], Is.SameAs(eager.Rows["right"]));
+        Assert.That(eager.Selected, Is.Not.SameAs(eager.Queue[1]));
+        Assert.That(joined.GetStateHash(), Is.EqualTo(eager.GetStateHash()));
+        var child = new TrackedStateClone<BranchTable>(joined);
+        child.Value.Queue[1].Properties.Add("edit", "1");
+        var replay = child.Capture().Apply(joined);
+        replay.FreezeForTransition();
+        Assert.That(replay.Rows["right"], Is.SameAs(replay.Queue[1]));
+        Assert.That(replay.Selected.Properties, Is.Empty);
+        left.Queue[1].Properties["bad"] = "2";
+        Assert.That(right.Queue[1].Properties, Is.Empty);
+        Assert.That(warm.Queue[1].Properties, Is.Empty);
+    }
+
+    [Test]
     public void WarmForkOnlyEncodesExposedRows()
     {
         var parent = new TrackedTable<EncodingProbe>();
@@ -398,7 +464,10 @@ public class DeferredBranchTests
     [TestCase(171)]
     [TestCase(2049)]
     [TestCase(65737)]
-    public void RandomFrozenForksMatchEagerBranches(int seed)
+    [TestCase(171, true)]
+    [TestCase(2049, true)]
+    [TestCase(65737, true)]
+    public void RandomFrozenForksMatchEagerBranches(int seed, bool transition = false)
     {
         var random = new Random(seed);
         var parent = Create(12);
@@ -441,13 +510,24 @@ public class DeferredBranchTests
             var delta = branch.Capture();
             Assert.That(branch.Value.GetStateHash(), Is.EqualTo(eager.GetStateHash()), position);
             var copy = StateChangeSet<BranchTable>.FromJson(delta.ToJson()).Apply(replica);
-            copy.Freeze();
-            branch.Value.Freeze();
+            if (transition)
+            {
+                copy.FreezeForTransition();
+                branch.Value.FreezeForTransition();
+            }
+            else
+            {
+                copy.Freeze();
+                branch.Value.Freeze();
+            }
             Assert.That(copy.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), position);
             Assert.That(copy.GetStateHash(), Is.EqualTo(eager.GetStateHash()), position);
             Assert.That(branch.Value.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), position);
-            parent.ValidateNotMutated();
-            replica.ValidateNotMutated();
+            if (!transition)
+            {
+                parent.ValidateNotMutated();
+                replica.ValidateNotMutated();
+            }
             replica = copy;
             parent = branch.Value;
         }
@@ -461,6 +541,7 @@ public class DeferredBranchTests
             TestContext.Progress.WriteLine($"Frozen branch seed: {seed}");
             SparseTreeJournalsMatchEagerGraphComparison(seed);
             RandomFrozenForksMatchEagerBranches(seed);
+            RandomFrozenForksMatchEagerBranches(seed, transition: true);
         }
     }
 }

@@ -236,6 +236,17 @@ be immutable. Use `ValidateNotMutated()` to detect invalid frozen writes.
 `Clone()`, `CloneWithMap()` and tracked clones of unfrozen parents still use
 eager state-object cloning. Ordinary collections don't opt in.
 
+For private execution where the model guarantees immutability, use
+`FreezeForTransition()` instead of `Freeze()`. It skips validation fingerprints
+throughout the graph, including lazily exposed copies. `ValidateNotMutated()`
+throws `InvalidOperationException` on transition-only states; use ordinary
+`Freeze()` to establish a baseline before relying on validation. Calling
+`StringRepresentation()` explicitly still works but does not enable validation.
+After the first successor isolates inherited leaves, transition freezes of
+tracked tree forks reuse untouched private slots. They inspect assigned and
+exposed rows and isolate the previous generation's public rows. Aliased
+graphs and cycles retain full traversal to preserve identity.
+
 Computing uncached hashes still visits the graph. For deferred generated
 leaves with scalar fields, arrays, lists and ordinary dictionaries, hashing
 incrementally reuses the encoded field bytes of unchanged leaves. This

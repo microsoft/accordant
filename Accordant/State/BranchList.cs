@@ -7,6 +7,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 
 // Collection<T> routes reads (including its explicit IList members) through
 // its backing IList<T>. Keep inherited slots distinct from explicit writes:
@@ -15,13 +16,17 @@ internal sealed class BranchList<T> : IList<T>
 {
     private readonly ImmutableList<T>.Builder items;
     private BranchMap branch;
+    private FrozenReads parentReads;
     internal FrozenReads Reads { get; private set; }
     private HashSet<int> assigned = new();
+    private HashSet<int> pending;
 
-    internal BranchList(IList<T> items, BranchMap branch)
+    internal BranchList(IList<T> items, BranchMap branch, BranchList<T> parent)
     {
         this.items = (ImmutableList<T>.Builder)items;
         this.branch = branch;
+        parentReads = parent?.Reads?.SharedSlots;
+        if (branch.Tree && parent?.pending != null) pending = new(parent.pending);
     }
 
     internal bool IsDetached => branch == null;
@@ -36,28 +41,48 @@ internal sealed class BranchList<T> : IList<T>
         }
     }
 
-    internal void Detach(FreezeVisits scope)
+    internal IEnumerable<T> Detach(FreezeVisits scope)
     {
         if (branch == null)
         {
-            return;
+            if (scope?.Transition != true) Reads?.EnableValidation();
+            return null;
         }
 
         // Do not retain a journal entry for every slot materialized by Freeze.
         Changes.Invalidate();
-        for (int i = 0; i < Count; i++)
+        bool sparse = scope is { Transition: true } && pending != null;
+        var exposed = scope is { Transition: true } ? new HashSet<int>() : null;
+        void DetachSlot(int i)
         {
-            items[i] = scope == null ? this[i] : (T)(object)scope.FreezeSlot(Peek(i));
+            var value = scope == null ? this[i] : (T)(object)scope.FreezeSlot(Peek(i));
+            if (value is State { IsSnapshot: false }) exposed?.Add(i);
+            if (!ReferenceEquals(items[i], value)) items[i] = value;
+        }
+
+        if (sparse)
+        {
+            pending.UnionWith(assigned);
+            foreach (var index in pending) DetachSlot(index);
+        }
+        else
+        {
+            for (int i = 0; i < Count; i++) DetachSlot(i);
         }
 
         branch = null;
-        Reads = scope?.Reads;
+        Reads = sparse ? new FrozenReads(true, sharedSlots: true) : scope?.Reads;
+        parentReads = null;
+        pending = exposed;
         assigned = null;
+        return sparse ? exposed.Select(index => items[index]) : null;
     }
+
+    private T Inherited(T value) => parentReads == null ? value : parentReads.Read(value, false);
 
     internal object Peek(int index) =>
         Reads != null ? Reads.Read(items[index], false) :
-        branch == null || assigned.Contains(index) ? items[index] : branch.Peek(items[index]);
+        branch == null || assigned.Contains(index) ? items[index] : branch.Peek(Inherited(items[index]));
 
     private T Resolve(int index, T value)
     {
@@ -68,7 +93,8 @@ internal sealed class BranchList<T> : IList<T>
         }
 
         Changes.Record(index);
-        return branch.Resolve(value);
+        pending?.Add(index);
+        return branch.Resolve(Inherited(value));
     }
 
     public T this[int index]
@@ -96,29 +122,30 @@ internal sealed class BranchList<T> : IList<T>
     {
         items.RemoveAt(index);
         assigned?.Remove(index);
+        pending?.Remove(index);
         Shift(index, -1);
     }
 
     private void Shift(int index, int by)
     {
-        if (assigned == null || assigned.Count == 0 || index >= Count - (by > 0 ? 1 : 0))
+        if (index >= Count - (by > 0 ? 1 : 0))
         {
             return;
         }
 
-        var shifted = new HashSet<int>();
-        foreach (var slot in assigned)
-        {
-            shifted.Add(slot < index ? slot : slot + by);
-        }
+        static HashSet<int> ShiftSlots(HashSet<int> slots, int index, int by) =>
+            slots == null || slots.Count == 0 ? slots : new HashSet<int>(slots.Select(slot => slot < index ? slot : slot + by));
 
-        assigned = shifted;
+        assigned = ShiftSlots(assigned, index, by);
+        pending = ShiftSlots(pending, index, by);
     }
 
     public void Clear()
     {
         items.Clear();
         Reads = null;
+        parentReads = null;
+        pending = null;
         branch = null;
         assigned = null;
     }

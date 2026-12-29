@@ -41,13 +41,14 @@ public abstract class State : IState
     internal State EncodingOwner => snapshot ?? this;
     internal bool IsSnapshot { get; private set; }
 
-    internal State PrivateSnapshot()
+    internal State PrivateSnapshot(bool transition)
     {
         var template = IsSnapshot ? this : Volatile.Read(ref snapshot);
         if (template == null)
         {
             var copy = Clone(new Dictionary<object, object>(ReferenceEqualityComparer.Instance));
-            copy.Freeze();
+            if (transition) copy.FreezeForTransition();
+            else copy.Freeze();
             copy.IsSnapshot = true;
             copy.EncodedFields = Volatile.Read(ref EncodedFields);
             template = Interlocked.CompareExchange(ref snapshot, copy, null) ?? copy;
@@ -113,6 +114,11 @@ public abstract class State : IState
     /// </summary>
     public State Clone(Dictionary<object, object> clonedMap)
     {
+        if (clonedMap is BranchMap { Count: 0 } branch)
+        {
+            branch.Tree = FrozenTree;
+        }
+
         if (clonedMap is BranchMap && SnapshotIdentity != null)
         {
             return SnapshotIdentity.Clone(clonedMap);
@@ -213,7 +219,7 @@ public abstract class State : IState
 
         objectPaths[identity] = path;
 
-        if (IsSnapshot && !forceRecompute) return _frozenFingerprint;
+        if (IsSnapshot && !forceRecompute && _frozenFingerprint != null) return _frozenFingerprint;
 
         return StringRepresentationInternal(objectPaths, path, forceRecompute);
     }
@@ -335,9 +341,18 @@ public abstract class State : IState
     /// Freezes the state, making it immutable. Any attempts to modify a frozen state object
     /// should result in the <see cref="StateFrozenException"/> exception being thrown.
     /// </summary>
-    public void Freeze()
+    public void Freeze() => FreezeGraph(transition: false);
+
+    /// <summary>
+    /// Freezes a private model graph without building mutation-validation fingerprints.
+    /// The caller must keep the graph immutable. Use <see cref="Freeze()"/> instead
+    /// when <see cref="ValidateNotMutated"/> is required.
+    /// </summary>
+    public void FreezeForTransition() => FreezeGraph(transition: true);
+
+    private void FreezeGraph(bool transition)
     {
-        var visited = new FreezeVisits();
+        var visited = new FreezeVisits(transition);
         Freeze(visited);
         FrozenTree = !visited.Repeated;
         HasDeferredCollections = visited.HasDeferredCollections;
@@ -359,8 +374,10 @@ public abstract class State : IState
 
         FreezeComponents(visited);
 
-        // Cache fingerprint for mutation validation
-        _frozenFingerprint = StringRepresentation();
+        if (visited is not FreezeVisits { Transition: true })
+        {
+            _frozenFingerprint = StringRepresentation();
+        }
         IsFrozen = true;
     }
 
@@ -370,8 +387,12 @@ public abstract class State : IState
     /// This check can be disabled by setting <see cref="EnableFreezeValidation"/> to false.
     /// </summary>
     /// <exception cref="StateFrozenException">Thrown if the state was mutated after freezing.</exception>
+    /// <exception cref="InvalidOperationException">Only a transition freeze was performed.</exception>
     public void ValidateNotMutated()
     {
+        if (IsFrozen && _frozenFingerprint == null)
+            throw new InvalidOperationException("FreezeForTransition does not capture a validation fingerprint. Use Freeze instead.");
+
         if (!EnableFreezeValidation)
             return;
 

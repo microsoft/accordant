@@ -103,17 +103,21 @@ public static class StateCollection
         where T : State
     {
         if (source == null) return;
-        source.Detach(visited as FreezeVisits);
-        source.CanDefer = FreezeElements(visited is FreezeVisits
-            ? source.Keys.Select(k => (T)((IBranchCollection)source).Peek(k)) : source.Values, visited);
+        if (visited is FreezeVisits { Transition: true } scope && source.Count != 0 && !scope.Add(source))
+            scope.Repeated = true;
+        var pending = source.Detach(visited as FreezeVisits);
+        source.CanDefer = FreezeElements(pending ?? (visited is FreezeVisits
+            ? source.Keys.Select(k => (T)((IBranchCollection)source).Peek(k)) : source.Values), visited);
     }
 
     public static void Freeze<T>(StateList<T> source, HashSet<object> visited) where T : State
     {
         if (source == null) return;
-        source.Detach(visited as FreezeVisits);
-        source.CanDefer = FreezeElements(visited is FreezeVisits
-            ? Enumerable.Range(0, source.Count).Select(i => (T)((IBranchCollection)source).Peek(i)) : source, visited);
+        if (visited is FreezeVisits { Transition: true } scope && source.Count != 0 && !scope.Add(source))
+            scope.Repeated = true;
+        var pending = source.Detach(visited as FreezeVisits);
+        source.CanDefer = FreezeElements(pending ?? (visited is FreezeVisits
+            ? Enumerable.Range(0, source.Count).Select(i => (T)((IBranchCollection)source).Peek(i)) : source), visited);
     }
 
     private static bool FreezeElements<T>(IEnumerable<T> values, HashSet<object> visited) where T : State

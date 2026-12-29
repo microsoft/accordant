@@ -16,6 +16,7 @@ internal sealed class BranchMap : Dictionary<object, object>
     private static readonly ConcurrentDictionary<Type, bool> Leaves = new();
 
     internal BranchMap() : base(ReferenceEqualityComparer.Instance) { }
+    internal bool Tree { get; set; }
 
     internal static bool IsLeaf(State value) => value == null || Leaves.GetOrAdd(value.GetType(), type =>
         type.IsDefined(typeof(StateAttribute), false) &&
@@ -92,10 +93,16 @@ internal interface IBranchCollection
 // property. Only a tree makes the exposed slots a complete candidate set.
 internal sealed class FreezeVisits : HashSet<object>
 {
-    internal FreezeVisits() : base(ReferenceEqualityComparer.Instance) { }
+    internal FreezeVisits(bool transition) : base(ReferenceEqualityComparer.Instance)
+    {
+        Transition = transition;
+        Reads = new FrozenReads(transition);
+    }
+
+    internal bool Transition { get; }
     internal bool Repeated { get; set; }
     internal bool HasDeferredCollections { get; set; }
-    internal readonly FrozenReads Reads = new();
+    internal readonly FrozenReads Reads;
 
     private readonly Dictionary<object, State> snapshots = new(BranchIdentityComparer.Instance);
 
@@ -108,7 +115,7 @@ internal sealed class FreezeVisits : HashSet<object>
 
         if (!snapshots.TryGetValue(leaf, out var snapshot))
         {
-            snapshot = leaf.Source.PrivateSnapshot();
+            snapshot = leaf.Source.PrivateSnapshot(Transition);
             snapshots.Add(leaf, snapshot);
         }
 
@@ -121,16 +128,42 @@ internal sealed class FreezeVisits : HashSet<object>
 internal sealed class FrozenReads
 {
     private readonly Dictionary<object, object> copies = new(ReferenceEqualityComparer.Instance);
+    private bool transition;
+    private readonly Dictionary<object, State> identities;
+
+    internal FrozenReads(bool transition, bool sharedSlots = false)
+    {
+        this.transition = transition;
+        if (sharedSlots) identities = new(ReferenceEqualityComparer.Instance);
+    }
+
+    internal FrozenReads SharedSlots => identities == null ? null : this;
+
+    internal void EnableValidation() => transition = false;
 
     internal T Read<T>(T item, bool expose)
     {
         if (item is not State { IsSnapshot: true } snapshot) return item;
         lock (copies)
         {
+            // A persistent tree slot may also occur in a sibling graph. Assign
+            // its graph-local identity lazily, before any caller sees the slot.
+            if (identities != null)
+            {
+                if (!identities.TryGetValue(snapshot, out var identity))
+                {
+                    identity = snapshot.PrivateSnapshot(transition);
+                    identities.Add(snapshot, identity);
+                }
+
+                snapshot = identity;
+            }
+
             if (copies.TryGetValue(snapshot, out var copy)) return (T)copy;
-            if (!expose) return item;
+            if (!expose) return (T)(object)snapshot;
             var result = snapshot.Clone(new Dictionary<object, object>(ReferenceEqualityComparer.Instance));
-            result.Freeze();
+            if (transition) result.FreezeForTransition();
+            else result.Freeze();
             result.SnapshotIdentity = snapshot;
             copies.Add(snapshot, result);
             return (T)(object)result;
