@@ -208,11 +208,10 @@ cheaper branching. Dictionary enumeration uses insertion slots, not hash order.
 ### Forking collections of mutable objects
 
 `new TrackedStateClone<T>(frozenParent)` can defer copying the elements of
-`StateDictionary<string, TRow>` and `StateList<TRow>` when every non-null
-element is a generated leaf state. A leaf can contain scalar properties and
-collections of scalar values, including ordinary dictionaries, but no other
-state objects. The generator checks eligibility during freezing. A mixed
-collection with a non-leaf element falls back to eager cloning.
+`StateDictionary<string, TRow>` and `StateList<TRow>` for generated state
+graphs, including nested objects, shared references and cycles. Reading a
+row copies its direct state fields and ordinary collections, but entries
+in its own tracked collections can remain deferred.
 
 For example, `branch.Value.Rows["42"].Properties["owner"] = "Alice"`
 copies row 42 and its ordinary properties dictionary on first access. Every
@@ -221,18 +220,20 @@ enumerating all values exposes all rows. Key enumeration does not. When the
 parent is a tree, capture can use the slots exposed or edited on the branch.
 When the parent contains aliases or cycles, capture checks the graph so an
 edit through a different path isn't missed. Hashing and capture can inspect
-unexposed leaves without cloning them.
+unexposed entries without cloning them. They follow the branch's copy of a
+shared descendant even when the containing entry has not been read.
 
 The parent must stay frozen. The branch can retain the parent and its clone
-map until the branch is frozen or discarded. The first successor freeze
-copies each still-inherited leaf into a private frozen template. Later forks
-reuse its payload and fingerprint, allocating a distinct identity per leaf
-per graph. This still walks the slots and builds the root fingerprint. A
+map until the branch is frozen or discarded. In a tree, the first successor
+freeze isolates inherited entries in private frozen templates. Later forks
+reuse their payloads with distinct identities per graph. When nested entries
+may have back edges or aliases, publication resolves inherited references
+through the branch map before releasing it. This can copy the whole graph. A
 model-facing read of an inherited frozen row makes a frozen copy local to
 that graph, shared by every alias. Even mutations of ordinary dictionaries
 in that copy cannot affect siblings. As elsewhere, `[SharedState]` data must
 be immutable. Use `ValidateNotMutated()` to detect invalid frozen writes.
-`Apply()` also defers eligible leaves when replaying against a frozen parent.
+`Apply()` also defers eligible entries when replaying against a frozen parent.
 `Clone()`, `CloneWithMap()` and tracked clones of unfrozen parents still use
 eager state-object cloning. Ordinary collections don't opt in.
 
@@ -242,7 +243,7 @@ throughout the graph, including lazily exposed copies. `ValidateNotMutated()`
 throws `InvalidOperationException` on transition-only states; use ordinary
 `Freeze()` to establish a baseline before relying on validation. Calling
 `StringRepresentation()` explicitly still works but does not enable validation.
-After the first successor isolates inherited leaves, transition freezes of
+After the first successor isolates inherited entries, transition freezes of
 tracked tree forks reuse untouched private slots. They inspect assigned and
 exposed rows and isolate the previous generation's public rows. Aliased
 graphs and cycles retain full traversal to preserve identity.
@@ -267,7 +268,7 @@ IDs are always assigned in traversal order, so hashes and persisted change
 sets use the same XxHash64 byte stream as eager clones. All bytes still pass
 through the hasher; this is not a changed-rows-only hash.
 
-For ordinal tracked string-to-string maps and frozen tracked leaf maps,
+For ordinal tracked string-to-string maps and frozen tracked state maps,
 the first hash builds a sorted index shared by later forks. Subsequent
 writes update that index and hashing streams the same bytes as an ordinary
 map without sorting again. This is not a constant-time hash: it still reads
@@ -281,6 +282,7 @@ explicit test:
 ```text
 dotnet test Tests/Accordant.Tests --filter FullyQualifiedName~ExtendedCollectionFuzz
 dotnet test Tests/Accordant.Tests --filter FullyQualifiedName~ExtendedFrozenBranchFuzz
+dotnet test Tests/Accordant.Tests --filter FullyQualifiedName~ExtendedNestedBranchFuzz
 ```
 
 Keep the parent stable (preferably frozen) and do not mutate either graph during

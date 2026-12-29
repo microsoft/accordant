@@ -25,7 +25,7 @@ internal sealed class BranchList<T> : IList<T>
     {
         this.items = (ImmutableList<T>.Builder)items;
         this.branch = branch;
-        parentReads = parent?.Reads?.SharedSlots;
+        parentReads = parent?.Reads?.Fork();
         if (branch.Tree && parent?.pending != null) pending = new(parent.pending);
     }
 

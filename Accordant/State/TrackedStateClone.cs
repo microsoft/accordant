@@ -8,7 +8,7 @@ using System.Collections.Generic;
 /// <summary>
 /// A mutable branch with the original-to-clone correspondence retained for
 /// identifying shifted list elements. With a frozen parent, tracked collections
-/// can defer cloning leaf state objects until exposed to the model. The parent
+/// defer cloning state entries until exposed to the model. The parent
 /// must remain frozen for the lifetime of such a branch.
 /// </summary>
 public sealed class TrackedStateClone<TState> where TState : State
@@ -23,7 +23,7 @@ public sealed class TrackedStateClone<TState> where TState : State
         this.parent = parent;
         if (parent.IsFrozen)
         {
-            clones = new BranchMap();
+            clones = new BranchMap(parent);
             Value = (TState)parent.Clone(clones);
         }
         else

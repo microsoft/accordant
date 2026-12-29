@@ -11,7 +11,7 @@ using System.Linq;
 
 /// <summary>
 /// An opt-in state dictionary. Clones record touched keys, not values or
-/// intermediate writes. Tracked forks can defer copying frozen leaf states.
+/// intermediate writes. Tracked forks can defer copying frozen state entries.
 /// </summary>
 public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     IReadOnlyDictionary<TKey, TValue>, IDictionary, ITrackedCollection, IBranchCollection
@@ -70,7 +70,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
                 HashOrder = original.HashOrder;
                 if (fork)
                 {
-                    parentReads = original.reads?.SharedSlots;
+                    parentReads = original.reads?.Fork();
                     if (original.pending != null) pending = new(original.pending, comparer);
                 }
             }

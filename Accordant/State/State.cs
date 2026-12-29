@@ -35,18 +35,20 @@ public abstract class State : IState
     private string _frozenFingerprint = null;
     internal bool FrozenTree { get; private set; }
     internal bool HasDeferredCollections { get; private set; }
+    internal bool CanIsolateSlots { get; private set; }
     private State snapshot;
     internal State SnapshotIdentity;
     internal byte[] EncodedFields;
     internal State EncodingOwner => snapshot ?? this;
     internal bool IsSnapshot { get; private set; }
+    internal bool IsPrivateTree => IsSnapshot && !BranchMap.IsLeaf(this);
 
     internal State PrivateSnapshot(bool transition)
     {
         var template = IsSnapshot ? this : Volatile.Read(ref snapshot);
         if (template == null)
         {
-            var copy = Clone(new Dictionary<object, object>(ReferenceEqualityComparer.Instance));
+            var copy = Clone(new BranchMap());
             if (transition) copy.FreezeForTransition();
             else copy.Freeze();
             copy.IsSnapshot = true;
@@ -114,11 +116,6 @@ public abstract class State : IState
     /// </summary>
     public State Clone(Dictionary<object, object> clonedMap)
     {
-        if (clonedMap is BranchMap { Count: 0 } branch)
-        {
-            branch.Tree = FrozenTree;
-        }
-
         if (clonedMap is BranchMap && SnapshotIdentity != null)
         {
             return SnapshotIdentity.Clone(clonedMap);
@@ -211,7 +208,20 @@ public abstract class State : IState
         string path,
         bool forceRecompute)
     {
-        var identity = objectPaths is FingerprintVisits ? SnapshotIdentity ?? this : this;
+        var traversal = objectPaths as FingerprintVisits;
+        var previous = traversal?.Projection;
+        object identity = traversal == null ? this : SnapshotIdentity ?? this;
+        if (previous != null)
+        {
+            identity = previous.Peek(this);
+            if (identity is State resolved)
+            {
+                traversal.Projection = null;
+                var rendered = resolved.StringRepresentation(objectPaths, path, forceRecompute);
+                traversal.Projection = previous;
+                return rendered;
+            }
+        }
         if (objectPaths.ContainsKey(identity))
         {
             return objectPaths[identity];
@@ -220,6 +230,7 @@ public abstract class State : IState
         objectPaths[identity] = path;
 
         if (IsSnapshot && !forceRecompute && _frozenFingerprint != null) return _frozenFingerprint;
+        if (IsPrivateTree) objectPaths = new FingerprintVisits();
 
         return StringRepresentationInternal(objectPaths, path, forceRecompute);
     }
@@ -294,6 +305,22 @@ public abstract class State : IState
 
     internal void AppendWithIdentity(XxHash64 hasher, Dictionary<object, int> visited, object identity)
     {
+        var traversal = visited as HashVisits;
+        var previous = traversal?.Projection;
+        if (previous != null)
+        {
+            // Fields of an unresolved slot still point into the parent. A
+            // descendant may already have a writable copy through another path.
+            identity = previous.Peek(this);
+            if (identity is State resolved)
+            {
+                traversal.Projection = null;
+                resolved.AppendHashCore(hasher, visited);
+                traversal.Projection = previous;
+                return;
+            }
+        }
+
         if (visited is HashVisits && ReferenceEquals(identity, this) && SnapshotIdentity != null)
         {
             identity = SnapshotIdentity;
@@ -307,11 +334,13 @@ public abstract class State : IState
             return;
         }
         visited[identity] = visited.Count;  // Assign next reference ID
-        if (visited is HashVisits scope)
+        if (traversal != null)
         {
-            scope.CacheTarget = identity is InheritedLeaf || IsSnapshot ? this : null;
+            traversal.Projection = IsPrivateTree ? new BranchMap() : (identity as InheritedState)?.Branch;
+            traversal.CacheTarget = identity is InheritedState || IsSnapshot ? this : null;
         }
         AppendFieldHashes(hasher, visited);
+        if (traversal != null) traversal.Projection = previous;
     }
 
     /// <summary>
@@ -356,6 +385,7 @@ public abstract class State : IState
         Freeze(visited);
         FrozenTree = !visited.Repeated;
         HasDeferredCollections = visited.HasDeferredCollections;
+        CanIsolateSlots = !visited.HasNestedEntries;
     }
 
     public void Freeze(HashSet<object> visited)

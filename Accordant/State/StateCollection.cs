@@ -123,9 +123,10 @@ public static class StateCollection
 
     private static bool FreezeElements<T>(IEnumerable<T> values, HashSet<object> visited) where T : State
     {
-        bool leaves = true;
+        bool frozen = true;
         foreach (var value in values)
         {
+            if (visited is FreezeVisits graph && !BranchMap.IsLeaf(value)) graph.HasNestedEntries = true;
             if (value is { IsSnapshot: true } && visited is FreezeVisits traversal)
             {
                 if (!visited.Add(value)) traversal.Repeated = true;
@@ -134,15 +135,17 @@ public static class StateCollection
             {
                 value?.Freeze(visited);
             }
-            leaves = leaves && (value == null || value.IsFrozen && BranchMap.IsLeaf(value));
+            // A back edge reaches an ancestor before its Freeze call returns.
+            // The owning traversal will freeze it before publishing the root.
+            frozen = frozen && (value == null || value.IsFrozen || visited is FreezeVisits && visited.Contains(value));
         }
 
-        if (leaves && visited is FreezeVisits scope)
+        if (frozen && visited is FreezeVisits scope)
         {
             scope.HasDeferredCollections = true;
         }
 
-        return leaves;
+        return frozen;
     }
 
     public static string Fingerprint<T>(StateDictionary<string, T> map, Dictionary<object, string> paths,
@@ -152,9 +155,8 @@ public static class StateCollection
         return "{" + string.Join(", ", map.Keys.OrderBy(k => k, StringComparer.Ordinal).Select(key =>
         {
             var escaped = "\"" + key.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
-            var value = paths is FingerprintVisits && ((IBranchCollection)map).Owner == null
-                ? (T)((IBranchCollection)map).Peek(key) : map[key];
-            return escaped + "=" + (value?.StringRepresentation(paths, path + "[" + escaped + "]", forceRecompute) ?? "null");
+            var value = paths is FingerprintVisits ? ((IBranchCollection)map).Peek(key) : map[key];
+            return escaped + "=" + Render(value, paths, path + "[" + escaped + "]", forceRecompute);
         })) + "}";
     }
 
@@ -164,10 +166,24 @@ public static class StateCollection
         if (list == null) return "null";
         return "[" + string.Join(", ", Enumerable.Range(0, list.Count).Select(i =>
         {
-            var value = paths is FingerprintVisits && ((IBranchCollection)list).Owner == null
-                ? (T)((IBranchCollection)list).Peek(i) : list[i];
-            return value?.StringRepresentation(paths, path + "[" + i + "]", forceRecompute) ?? "null";
+            var value = paths is FingerprintVisits ? ((IBranchCollection)list).Peek(i) : list[i];
+            return Render(value, paths, path + "[" + i + "]", forceRecompute);
         })) + "]";
+    }
+
+    private static string Render(object value, Dictionary<object, string> paths, string path, bool forceRecompute)
+    {
+        if (value is InheritedState entry)
+        {
+            var visits = (FingerprintVisits)paths;
+            var previous = visits.Projection;
+            visits.Projection = entry.Branch;
+            var result = entry.Source.StringRepresentation(paths, path, forceRecompute);
+            visits.Projection = previous;
+            return result;
+        }
+
+        return ((State)value)?.StringRepresentation(paths, path, forceRecompute) ?? "null";
     }
 
     public static void AppendEntries<T>(XxHash64 hasher, Dictionary<object, int> visited, StateDictionary<string, T> map)
@@ -221,7 +237,7 @@ public static class StateCollection
     private static void Append(XxHash64 hasher, Dictionary<object, int> visited, object value)
     {
         hasher.Append(value == null ? Null : NonNull);
-        var state = value is InheritedLeaf leaf ? leaf.Source : (State)value;
+        var state = value is InheritedState entry ? entry.Source : (State)value;
         state?.AppendWithIdentity(hasher, visited, value);
     }
 }
@@ -231,5 +247,6 @@ public static class StateCollection
 internal sealed class HashVisits : Dictionary<object, int>
 {
     internal State CacheTarget;
+    internal BranchMap Projection;
     internal HashVisits() : base(BranchIdentityComparer.Instance) { }
 }

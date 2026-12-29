@@ -71,7 +71,7 @@ public sealed class StateChangeSet<TState> where TState : State
     /// Applies the edits to a fresh, unfrozen clone. An incompatible base or
     /// result throws without modifying the parent. Hashes are consistency
     /// checks, not authentication; only read trusted change sets. A frozen
-    /// parent must remain frozen while the result can defer leaf copies.
+    /// parent must remain frozen while the result can defer entry copies.
     /// </summary>
     public TState Apply(TState parent) => Apply(parent, false);
 
@@ -119,7 +119,7 @@ public sealed class StateChangeSet<TState> where TState : State
     private TState ApplyEdits(TState parent)
     {
         var result = parent.IsFrozen && parent.HasDeferredCollections
-            ? (TState)parent.Clone(new BranchMap())
+            ? (TState)parent.Clone(new BranchMap(parent))
             : (TState)parent.Clone();
         foreach (var edit in document.Edits)
         {

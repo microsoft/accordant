@@ -15,9 +15,10 @@ internal sealed class StateChangeWriter
     private readonly List<StateEdit> edits = new();
     private readonly List<string> path = new();
     private readonly Dictionary<object, (object Parent, string[] Path)> visited = new(BranchIdentityComparer.Instance);
-    private readonly HashSet<object> claimed = new(ReferenceEqualityComparer.Instance);
+    private HashSet<object> claimed = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, object> clones;
     private BranchMap treeBranch;
+    private BranchMap projection;
 
     internal StateChangeWriter(Dictionary<object, object> clones) => this.clones = clones;
 
@@ -34,6 +35,11 @@ internal sealed class StateChangeWriter
     private void CompareValue(string key, Type type, object before, object after, bool missing, bool shared = false)
     {
         path.Add(key);
+        if (projection != null && after is State inherited)
+        {
+            after = projection.Peek(inherited);
+        }
+
         if (after == null)
         {
             if (missing || before != null)
@@ -60,9 +66,9 @@ internal sealed class StateChangeWriter
         {
             throw new NotSupportedException($"Unsupported shared value: {type}.");
         }
-        else if (after is InheritedLeaf leaf)
+        else if (after is InheritedState entry)
         {
-            CompareState(type, before as State, leaf.Source, leaf);
+            CompareState(type, before as State, entry.Source, entry);
         }
         else if (after is State state)
         {
@@ -120,6 +126,10 @@ internal sealed class StateChangeWriter
             return;
         }
 
+        var previous = projection;
+        var previousClaims = claimed;
+        if (before is { IsPrivateTree: true }) claimed = new(ReferenceEqualityComparer.Instance);
+        projection = after.IsPrivateTree ? new BranchMap() : (identity as InheritedState)?.Branch;
         foreach (var (member, shared) in StateEdit.Members(type))
         {
             var oldValue = before == null ? null : member.GetValue(before);
@@ -131,6 +141,8 @@ internal sealed class StateChangeWriter
 
             CompareValue(member.Name, member.PropertyType, oldValue, newValue, before == null, shared);
         }
+        projection = previous;
+        claimed = previousClaims;
     }
 
     private void CompareDictionary(Type type, IDictionary before, IDictionary after)
@@ -276,7 +288,7 @@ internal sealed class StateChangeWriter
                 object current = Read(after.Count - suffix - 1);
                 bool matched = scalar ? SameScalar(original, current) :
                     original == null ? current == null :
-                    current is InheritedLeaf leaf && ReferenceEquals(original, leaf.Source) ||
+                    current is InheritedState leaf && ReferenceEquals(original, leaf.Source) ||
                     clones.TryGetValue(original, out var clone) && ReferenceEquals(clone, current);
                 if (!matched)
                 {
@@ -335,7 +347,8 @@ internal sealed class StateChangeWriter
     }
 
     private bool IsTreeBranch(object collection) =>
-        treeBranch != null && collection is IBranchCollection branch && ReferenceEquals(branch.Owner, treeBranch);
+        treeBranch != null && collection is IBranchCollection { Owner: { } owner } &&
+        ReferenceEquals(owner.Origin, treeBranch);
 
     private static bool IsScalar(Type type)
     {

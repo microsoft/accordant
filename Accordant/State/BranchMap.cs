@@ -6,6 +6,7 @@ namespace Microsoft.Accordant;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
 
@@ -15,8 +16,16 @@ internal sealed class BranchMap : Dictionary<object, object>
 {
     private static readonly ConcurrentDictionary<Type, bool> Leaves = new();
 
-    internal BranchMap() : base(ReferenceEqualityComparer.Instance) { }
-    internal bool Tree { get; set; }
+    internal BranchMap(State parent = null) : base(ReferenceEqualityComparer.Instance)
+    {
+        Origin = this;
+        Tree = parent == null || parent.FrozenTree;
+        CanIsolateSlots = parent?.CanIsolateSlots == true;
+    }
+
+    internal BranchMap Origin { get; private set; }
+    internal bool Tree { get; }
+    internal bool CanIsolateSlots { get; }
 
     internal static bool IsLeaf(State value) => value == null || Leaves.GetOrAdd(value.GetType(), type =>
         type.IsDefined(typeof(StateAttribute), false) &&
@@ -50,20 +59,32 @@ internal sealed class BranchMap : Dictionary<object, object>
     {
         if (original == null) return null;
         if (original is State { SnapshotIdentity: { } identity }) original = identity;
-        return TryGetValue(original, out var clone) ? clone : new InheritedLeaf(this, (State)original);
+        return TryGetValue(original, out var clone) ? clone : new InheritedState(this, (State)original);
     }
 
-    internal T Resolve<T>(T original) => original == null ? original : (T)(object)((State)(object)original).Clone(this);
+    internal T Resolve<T>(T original)
+    {
+        if (original == null) return original;
+        var source = (State)(object)original;
+        if (source.IsPrivateTree && !ContainsKey(source))
+        {
+            // Independent shells can share backing descendants. The private
+            // tree has no outgoing aliases, so give its children a local map.
+            this[source] = source.Clone(new BranchMap { Origin = Origin });
+        }
+
+        return (T)(object)source.Clone(this);
+    }
 }
 
 // An unresolved slot represents a future clone, not the parent object.
 // Different forks may both appear in a single successor graph.
-internal sealed class InheritedLeaf
+internal sealed class InheritedState
 {
     internal readonly BranchMap Branch;
     internal readonly State Source;
 
-    internal InheritedLeaf(BranchMap branch, State source)
+    internal InheritedState(BranchMap branch, State source)
     {
         Branch = branch;
         Source = source;
@@ -75,10 +96,10 @@ internal sealed class BranchIdentityComparer : IEqualityComparer<object>
     internal static readonly BranchIdentityComparer Instance = new();
 
     public new bool Equals(object x, object y) => ReferenceEquals(x, y) ||
-        x is InheritedLeaf a && y is InheritedLeaf b &&
+        x is InheritedState a && y is InheritedState b &&
         ReferenceEquals(a.Branch, b.Branch) && ReferenceEquals(a.Source, b.Source);
 
-    public int GetHashCode(object obj) => obj is InheritedLeaf leaf
+    public int GetHashCode(object obj) => obj is InheritedState leaf
         ? RuntimeHelpers.GetHashCode(leaf.Source) ^ RuntimeHelpers.GetHashCode(leaf.Branch)
         : RuntimeHelpers.GetHashCode(obj);
 }
@@ -102,21 +123,30 @@ internal sealed class FreezeVisits : HashSet<object>
     internal bool Transition { get; }
     internal bool Repeated { get; set; }
     internal bool HasDeferredCollections { get; set; }
+    internal bool HasNestedEntries { get; set; }
     internal readonly FrozenReads Reads;
 
     private readonly Dictionary<object, State> snapshots = new(BranchIdentityComparer.Instance);
 
     internal State FreezeSlot(object slot)
     {
-        if (slot is not InheritedLeaf leaf)
+        if (slot is not InheritedState entry)
         {
             return (State)slot;
         }
 
-        if (!snapshots.TryGetValue(leaf, out var snapshot))
+        // Detachment is a publication boundary, not another fork. A slot
+        // may point back into the successor or into a different collection.
+        // Bind those references via the original map before releasing it.
+        if (!entry.Branch.Tree && !entry.Branch.CanIsolateSlots)
         {
-            snapshot = leaf.Source.PrivateSnapshot(Transition);
-            snapshots.Add(leaf, snapshot);
+            return entry.Branch.Resolve(entry.Source);
+        }
+
+        if (!snapshots.TryGetValue(entry, out var snapshot))
+        {
+            snapshot = entry.Source.PrivateSnapshot(Transition);
+            snapshots.Add(entry, snapshot);
         }
 
         return snapshot;
@@ -127,7 +157,9 @@ internal sealed class FreezeVisits : HashSet<object>
 // mutate an ordinary dictionary, so each graph needs its own public instance.
 internal sealed class FrozenReads
 {
-    private readonly Dictionary<object, object> copies = new(ReferenceEqualityComparer.Instance);
+    private ImmutableDictionary<object, object> copies =
+        ImmutableDictionary.Create<object, object>(ReferenceEqualityComparer.Instance);
+    private readonly object gate = new();
     private bool transition;
     private readonly Dictionary<object, State> identities;
 
@@ -137,14 +169,19 @@ internal sealed class FrozenReads
         if (sharedSlots) identities = new(ReferenceEqualityComparer.Instance);
     }
 
-    internal FrozenReads SharedSlots => identities == null ? null : this;
-
     internal void EnableValidation() => transition = false;
+
+    // A parent read after a fork must not change the identity used by that
+    // fork. Pin the exposed copies, but share the per-graph shell registry.
+    internal FrozenReads Fork()
+    {
+        lock (gate) return (FrozenReads)MemberwiseClone();
+    }
 
     internal T Read<T>(T item, bool expose)
     {
         if (item is not State { IsSnapshot: true } snapshot) return item;
-        lock (copies)
+        lock (gate)
         {
             // A persistent tree slot may also occur in a sibling graph. Assign
             // its graph-local identity lazily, before any caller sees the slot.
@@ -161,11 +198,11 @@ internal sealed class FrozenReads
 
             if (copies.TryGetValue(snapshot, out var copy)) return (T)copy;
             if (!expose) return (T)(object)snapshot;
-            var result = snapshot.Clone(new Dictionary<object, object>(ReferenceEqualityComparer.Instance));
+            var result = snapshot.Clone(new BranchMap());
             if (transition) result.FreezeForTransition();
             else result.Freeze();
-            result.SnapshotIdentity = snapshot;
-            copies.Add(snapshot, result);
+            if (BranchMap.IsLeaf(snapshot)) result.SnapshotIdentity = snapshot;
+            copies = copies.Add(snapshot, result);
             return (T)(object)result;
         }
     }
@@ -173,5 +210,6 @@ internal sealed class FrozenReads
 
 internal sealed class FingerprintVisits : Dictionary<object, string>
 {
-    internal FingerprintVisits() : base(ReferenceEqualityComparer.Instance) { }
+    internal BranchMap Projection;
+    internal FingerprintVisits() : base(BranchIdentityComparer.Instance) { }
 }
