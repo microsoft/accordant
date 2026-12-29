@@ -155,7 +155,8 @@ public partial class StateSourceGenerator
         {
             var (elementType, elemDiags) = AnalyzeType(listType.TypeArguments[0], propertyName, location);
             diagnostics.AddRange(elemDiags);
-            return (new TypeInfo(TypeKind.List, typeSymbol.ToDisplayString(), elementType), diagnostics);
+            return (new TypeInfo(TypeKind.List, typeSymbol.ToDisplayString(), elementType,
+                isTrackedList: listType.OriginalDefinition.MetadataName == "StateList`1"), diagnostics);
         }
 
         // 7c. Check for array

@@ -32,6 +32,7 @@ public abstract class State : IState
     protected string stringRepresentation = null;
     protected ulong? stateHash = null;
     private string _frozenFingerprint = null;
+    internal bool FrozenTree { get; private set; }
 
     /// <summary>
     /// Indicates whether a state object is frozen (immutable).
@@ -195,7 +196,7 @@ public abstract class State : IState
         }
 
         var hasher = new XxHash64();
-        var visited = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+        var visited = new HashVisits();
         AppendHashCore(hasher, visited);
         var result = hasher.GetCurrentHashAsUInt64();
 
@@ -249,16 +250,18 @@ public abstract class State : IState
     /// </summary>
     /// <param name="hasher">The XxHash64 hasher to append data to.</param>
     /// <param name="visited">Dictionary mapping visited objects to their reference IDs for back-reference handling.</param>
-    public void AppendHashCore(XxHash64 hasher, Dictionary<object, int> visited)
+    public void AppendHashCore(XxHash64 hasher, Dictionary<object, int> visited) => AppendWithIdentity(hasher, visited, this);
+
+    internal void AppendWithIdentity(XxHash64 hasher, Dictionary<object, int> visited, object identity)
     {
-        if (visited.TryGetValue(this, out var refId))
+        if (visited.TryGetValue(identity, out var refId))
         {
             // Already visited - append backref marker with reference ID
             // This distinguishes which object this is a back-reference to
             AppendLengthPrefixedString(hasher, $"backref:{refId}");
             return;
         }
-        visited[this] = visited.Count;  // Assign next reference ID
+        visited[identity] = visited.Count;  // Assign next reference ID
         AppendFieldHashes(hasher, visited);
     }
 
@@ -291,13 +294,20 @@ public abstract class State : IState
     /// </summary>
     public void Freeze()
     {
-        Freeze(visited: new HashSet<object>(ReferenceEqualityComparer.Instance));
+        var visited = new FreezeVisits();
+        Freeze(visited);
+        FrozenTree = !visited.Repeated;
     }
 
     public void Freeze(HashSet<object> visited)
     {
         if (visited.Contains(this))
         {
+            if (visited is FreezeVisits scope)
+            {
+                scope.Repeated = true;
+            }
+
             return;
         }
 

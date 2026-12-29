@@ -1,0 +1,316 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+namespace Microsoft.Accordant.Tests;
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using NUnit.Framework;
+
+[State]
+public partial class BranchRow : State
+{
+    [ThreadStatic]
+    public static int Created;
+
+    public BranchRow() => Created++;
+    public Dictionary<string, string> Properties { get; set; } = new();
+}
+
+[State]
+public partial class BranchTable : State
+{
+    public StateDictionary<string, BranchRow> Rows { get; set; } = new();
+    public StateList<BranchRow> Queue { get; set; } = new();
+    public BranchRow Selected { get; set; }
+}
+
+[State]
+public partial class CyclicTable : State
+{
+    public StateDictionary<string, ChangeNode> Nodes { get; set; } = new();
+}
+
+[TestFixture]
+public class DeferredBranchTests
+{
+    private static BranchTable Create(int count)
+    {
+        var table = new BranchTable();
+        for (int i = 0; i < count; i++)
+        {
+            var row = new BranchRow { Properties = { ["id"] = i.ToString() } };
+            table.Rows.Add(i.ToString(), row);
+            table.Queue.Add(row);
+        }
+
+        table.Freeze();
+        return table;
+    }
+
+    [Test]
+    public void SparseCaptureClonesOnlyTheRowExposedToTheModel()
+    {
+        var parent = Create(2048);
+        BranchRow.Created = 0;
+        var branch = new TrackedStateClone<BranchTable>(parent);
+        Assert.That(branch.Value.Rows.Keys.Count(), Is.EqualTo(2048));
+        Assert.That(branch.Capture().Count, Is.Zero);
+        Assert.That(BranchRow.Created, Is.Zero);
+        branch.Value.Rows["900"].Properties["id"] = "edited";
+        Assert.That(branch.Value.Queue[900].Properties["id"], Is.EqualTo("edited"));
+        Assert.That(branch.Value.Queue[900], Is.SameAs(branch.Value.Rows["900"]));
+        branch.Value.Queue.RemoveAt(0);
+        branch.Value.Rows.Remove("0");
+        var delta = branch.Capture();
+        Assert.That(BranchRow.Created, Is.EqualTo(1));
+        Assert.That(delta.Count, Is.EqualTo(3));
+        Assert.That(parent.Rows["900"].Properties["id"], Is.EqualTo("900"));
+        var copy = StateChangeSet<BranchTable>.FromJson(delta.ToJson()).Apply(parent);
+        Assert.That(copy.Queue[899], Is.SameAs(copy.Rows["900"]));
+        Assert.That(copy.StringRepresentation(), Is.EqualTo(branch.Value.StringRepresentation()));
+    }
+
+    [Test]
+    public void UniqueLeavesCanBecomeAliasedWithoutLosingUnrecordedNestedChanges()
+    {
+        var parent = new BranchTable();
+        for (int i = 0; i < 128; i++)
+        {
+            parent.Rows[i.ToString()] = new BranchRow();
+            parent.Queue.Add(new BranchRow());
+        }
+
+        parent.Freeze();
+        BranchRow.Created = 0;
+        var branch = new TrackedStateClone<BranchTable>(parent);
+        var child = branch.Value;
+        child.Selected = child.Rows["4"];
+        child.Selected.Properties["color"] = "red";
+        child.Queue[3] = child.Selected;
+        child.Rows["7"] = child.Queue[9];
+        child.Queue[9].Properties.Add("color", "blue");
+        child.Queue.RemoveAt(64);
+        var delta = branch.Capture();
+        Assert.That(BranchRow.Created, Is.EqualTo(2));
+        var copy = delta.Apply(parent);
+        Assert.That(copy.Selected, Is.SameAs(copy.Rows["4"]));
+        Assert.That(copy.Selected, Is.SameAs(copy.Queue[3]));
+        Assert.That(copy.Rows["7"], Is.SameAs(copy.Queue[9]));
+        Assert.That(copy.StringRepresentation(), Is.EqualTo(child.StringRepresentation()));
+    }
+
+    [TestCase(71)]
+    [TestCase(271)]
+    public void SparseTreeJournalsMatchEagerGraphComparison(int seed)
+    {
+        var parent = new BranchTable();
+        for (int i = 0; i < 24; i++)
+        {
+            parent.Rows[i.ToString()] = new BranchRow { Properties = { ["k"] = $"row-{i}" } };
+            parent.Queue.Add(new BranchRow { Properties = { ["k"] = $"item-{i}" } });
+        }
+
+        parent.Freeze();
+        var random = new Random(seed);
+        for (int round = 0; round < 256; round++)
+        {
+            var branch = new TrackedStateClone<BranchTable>(parent);
+            var eager = (BranchTable)parent.Clone();
+            for (int i = 0; i < 12; i++)
+            {
+                string key = random.Next(26).ToString();
+                int index = random.Next(eager.Queue.Count);
+                int operation = random.Next(10);
+                void Edit(BranchTable table)
+                {
+                    switch (operation)
+                    {
+                        case 0: table.Rows.Remove(key); break;
+                        case 1: table.Rows[key] = table.Queue[index]; break;
+                        case 2: table.Queue[index].Properties[key] = "changed"; break;
+                        case 3: table.Queue.Insert(index, new BranchRow()); break;
+                        case 4: table.Queue.RemoveAt(index); break;
+                        case 5: table.Selected = table.Queue[index]; break;
+                        case 6: table.Rows[key] = new BranchRow(); break;
+                        case 7: table.Queue[index] = table.Queue[0]; break;
+                        case 8 when table.Rows.TryGetValue(key, out var value): value.Properties.Clear(); break;
+                        case 9: table.Queue[index] = new BranchRow(); break;
+                    }
+                }
+
+                Edit(branch.Value);
+                Edit(eager);
+            }
+
+            var copy = branch.Capture().Apply(parent);
+            Assert.That(copy.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), $"seed {seed} round {round}");
+        }
+    }
+
+    [Test]
+    public void EagerPropertyAndDeferredCollectionsUseOneIdentityMap()
+    {
+        var parent = new BranchTable { Selected = new() };
+        parent.Rows.Add("x", parent.Selected);
+        parent.Queue.Add(parent.Selected);
+        parent.Freeze();
+        var branch = new TrackedStateClone<BranchTable>(parent);
+        branch.Value.Selected.Properties["touched"] = "yes";
+        var copy = branch.Capture().Apply(parent);
+        Assert.That(copy.Rows["x"], Is.SameAs(copy.Selected));
+        Assert.That(copy.Queue[0], Is.SameAs(copy.Selected));
+        Assert.That(copy.Rows["x"].Properties["touched"], Is.EqualTo("yes"));
+        Assert.That(parent.Selected.Properties, Is.Empty);
+    }
+
+    [Test]
+    public void PublicReadPathsCannotExposeAnInheritedParentNode()
+    {
+        var parent = Create(4);
+        var branch = new TrackedStateClone<BranchTable>(parent).Value;
+        var values = new BranchRow[4];
+        branch.Rows.Values.CopyTo(values, 0);
+        var list = new BranchRow[4];
+        branch.Queue.CopyTo(list, 0);
+        var pairs = new DictionaryEntry[4];
+        ((ICollection)branch.Rows).CopyTo(pairs, 0);
+        var entries = ((IDictionary)branch.Rows).GetEnumerator();
+        Assert.That(entries.MoveNext(), Is.True);
+        Assert.That(entries.Value, Is.SameAs(values[0]));
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.That(branch.Rows.TryGetValue(i.ToString(), out var value), Is.True);
+            Assert.That(value, Is.Not.SameAs(parent.Queue[i]));
+            Assert.That(value, Is.SameAs(values[i]));
+            Assert.That(value, Is.SameAs(pairs[i].Value));
+            Assert.That(value, Is.SameAs(list[i]));
+            Assert.That(value, Is.SameAs(((IList)branch.Queue)[i]));
+            Assert.That(value, Is.SameAs(((IDictionary)branch.Rows)[i.ToString()]));
+            Assert.That(branch.Queue.IndexOf(value), Is.EqualTo(i));
+        }
+
+        Assert.That(branch.Queue.Contains(parent.Queue[0]), Is.False);
+        Assert.That(new StateList<BranchRow>(branch.Queue)[2], Is.SameAs(values[2]));
+        Assert.That(new StateDictionary<string, BranchRow>(branch.Rows, branch.Rows.Comparer)["1"], Is.SameAs(values[1]));
+    }
+
+    [Test]
+    public void OrdinaryCloneMapRemainsCompleteAndUnfrozenParentsStayEager()
+    {
+        var parent = Create(8);
+        var (clone, map) = parent.CloneWithMap<BranchTable>();
+        Assert.That(map.Count, Is.EqualTo(9));
+        Assert.That(map[parent.Queue[3]], Is.SameAs(clone.Rows["3"]));
+        var branch = new TrackedStateClone<BranchTable>(clone);
+        clone.Queue[4].Properties.Clear();
+        Assert.That(branch.Value.Rows["4"].Properties["id"], Is.EqualTo("4"));
+        var cyclic = new CyclicTable();
+        var node = new ChangeNode();
+        node.Next = node;
+        cyclic.Nodes["self"] = node;
+        cyclic.Freeze();
+        var successor = new TrackedStateClone<CyclicTable>(cyclic);
+        successor.Value.Nodes["self"].Name = "new";
+        var copy = successor.Capture().Apply(cyclic);
+        Assert.That(copy.Nodes["self"].Next, Is.SameAs(copy.Nodes["self"]));
+        Assert.That(node.Name, Is.Null);
+    }
+
+    [Test]
+    public void ExplicitParentAndSiblingAssignmentsRemainDistinctFromInheritedSlots()
+    {
+        var parent = Create(2);
+        var first = new TrackedStateClone<BranchTable>(parent);
+        var second = new TrackedStateClone<BranchTable>(parent);
+        first.Value.Selected = parent.Queue[0];
+        first.Value.Queue = second.Value.Queue;
+        var delta = first.Capture();
+        var hash = first.Value.GetStateHash();
+        var copy = delta.Apply(parent);
+        Assert.That(first.Value.Queue[0], Is.Not.SameAs(first.Value.Rows["0"]));
+        Assert.That(first.Value.Selected, Is.Not.SameAs(first.Value.Queue[0]));
+        Assert.That(first.Value.GetStateHash(), Is.EqualTo(hash));
+        Assert.That(copy.StringRepresentation(), Is.EqualTo(first.Value.StringRepresentation()));
+    }
+
+    [Test]
+    public void ConcurrentFrozenForksResolveTheSameParentIndependently()
+    {
+        var parent = Create(16);
+        System.Threading.Tasks.Parallel.For(0, 64, i =>
+        {
+            var branch = new TrackedStateClone<BranchTable>(parent);
+            branch.Value.Queue[0].Properties["id"] = i.ToString();
+            var copy = branch.Capture().Apply(parent);
+            Assert.That(copy.Rows["0"].Properties["id"], Is.EqualTo(i.ToString()));
+        });
+        parent.ValidateNotMutated();
+    }
+
+    [TestCase(171)]
+    [TestCase(2049)]
+    [TestCase(65737)]
+    public void RandomFrozenForksMatchEagerBranches(int seed)
+    {
+        var random = new Random(seed);
+        var parent = Create(12);
+        for (int step = 0; step < 128; step++)
+        {
+            var branch = new TrackedStateClone<BranchTable>(parent);
+            var eager = (BranchTable)parent.Clone();
+            for (int i = 0; i < 8; i++)
+            {
+                int op = random.Next(12);
+                int index = random.Next(eager.Queue.Count + 1);
+                string key = random.Next(12).ToString();
+                void Edit(BranchTable table)
+                {
+                    var queue = table.Queue;
+                    table.Rows.TryGetValue(key, out var row);
+                    switch (op)
+                    {
+                        case 0: queue.Insert(index, new BranchRow()); break;
+                        case 1: queue.Insert(index, row); break;
+                        case 2 when index < queue.Count: queue.RemoveAt(index); break;
+                        case 3 when index < queue.Count: queue[index] = row; break;
+                        case 4 when index < queue.Count: table.Rows[key] = queue[index]; break;
+                        case 5: table.Rows.Remove(key); break;
+                        case 6: table.Rows[key] = new BranchRow(); break;
+                        case 7: table.Selected = row; break;
+                        case 8 when row != null: row.Properties["x"] = step.ToString(); break;
+                        case 9 when index < queue.Count: queue[index]?.Properties.Clear(); break;
+                        case 10 when queue.Count > 20: queue.Clear(); break;
+                        case 11: table.Rows[key] = table.Selected; break;
+                    }
+                }
+
+                Edit(eager);
+                Edit(branch.Value);
+            }
+
+            string position = $"seed {seed}, step {step}";
+            var delta = branch.Capture();
+            Assert.That(branch.Value.GetStateHash(), Is.EqualTo(eager.GetStateHash()), position);
+            var copy = StateChangeSet<BranchTable>.FromJson(delta.ToJson()).Apply(parent);
+            Assert.That(copy.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), position);
+            branch.Value.Freeze();
+            Assert.That(branch.Value.StringRepresentation(), Is.EqualTo(eager.StringRepresentation()), position);
+            parent.ValidateNotMutated();
+            parent = branch.Value;
+        }
+    }
+
+    [Test, Explicit("Differential fuzzing of frozen trees and graphs with aliases")]
+    public void ExtendedFrozenBranchFuzz()
+    {
+        for (int seed = 0; seed < 64; seed++)
+        {
+            TestContext.Progress.WriteLine($"Frozen branch seed: {seed}");
+            SparseTreeJournalsMatchEagerGraphComparison(seed);
+            RandomFrozenForksMatchEagerBranches(seed);
+        }
+    }
+}

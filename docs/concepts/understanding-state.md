@@ -205,10 +205,31 @@ fork publishes the current tree, and writes copy affected paths rather than
 the entire collection. This trades extra storage and tree lookups for
 cheaper branching. Dictionary enumeration uses insertion slots, not hash order.
 
-Ordinary collections and mutable state elements still clone deeply. Capture
-visits state properties and traverses collections of mutable objects because
-a write to `Items[0].Name` need not touch the list itself. Computing uncached
-hashes also visits the graph. For ordinal tracked string-to-string maps,
+### Forking collections of mutable objects
+
+`new TrackedStateClone<T>(frozenParent)` can defer copying the elements of
+`StateDictionary<string, TRow>` and `StateList<TRow>` when every non-null
+element is a generated leaf state. A leaf can contain scalar properties and
+collections of scalar values, including ordinary dictionaries, but no other
+state objects. The generator checks eligibility during freezing. A mixed
+collection with a non-leaf element falls back to eager cloning.
+
+For example, `branch.Value.Rows["42"].Properties["owner"] = "Alice"`
+copies row 42 and its ordinary properties dictionary on first access. Every
+path to that row in the same branch gets the same copy. Reads count too:
+enumerating all values exposes all rows. Key enumeration does not. When the
+parent is a tree, capture can use the slots exposed or edited on the branch.
+When the parent contains aliases or cycles, capture checks the graph so an
+edit through a different path isn't missed. Hashing and capture can inspect
+unexposed leaves without cloning them.
+
+The parent must stay frozen. The branch can retain the parent and its clone
+map until the branch is frozen or discarded. Freezing a successor materializes
+the remaining leaves, as do ordinary model-facing reads of all values.
+`Clone()`, `CloneWithMap()`, `Apply()` and tracked clones of unfrozen parents
+still use eager state-object cloning. Ordinary collections don't opt in.
+
+Computing uncached hashes still visits the graph. For ordinal tracked string-to-string maps,
 the first hash builds a sorted index shared by later forks. Subsequent
 writes update that index and hashing streams the same bytes as an ordinary
 map without sorting again. This is not a constant-time hash: it still reads
@@ -216,8 +237,13 @@ all the entries and the index consumes additional memory.
 Only branch from a stable parent; separate branches may be modified
 independently, not concurrently by multiple writers on the same branch.
 
-To run the longer seeded differential suite:
-`dotnet test Tests/Accordant.Tests --filter FullyQualifiedName~ExtendedCollectionFuzz`.
+Run the longer seeded differential suites separately so NUnit selects each
+explicit test:
+
+```text
+dotnet test Tests/Accordant.Tests --filter FullyQualifiedName~ExtendedCollectionFuzz
+dotnet test Tests/Accordant.Tests --filter FullyQualifiedName~ExtendedFrozenBranchFuzz
+```
 
 Keep the parent stable (preferably frozen) and do not mutate either graph during
 capture. The change set holds neither graph. `Apply` checks the parent hash,

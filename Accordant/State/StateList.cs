@@ -13,14 +13,27 @@ using System.Collections.ObjectModel;
 /// An opt-in state list. Clones track indexed writes and the earliest index
 /// affected by structural edits across both generic and non-generic list APIs.
 /// </summary>
-public sealed class StateList<T> : Collection<T>, ITrackedList, ICollection
+public sealed class StateList<T> : Collection<T>, ITrackedList, ICollection, IBranchCollection
 {
     private readonly CollectionChanges changes;
     private int firstShift = int.MaxValue;
+    internal bool CanDefer { get; set; }
 
     public StateList() : base(ImmutableList.CreateBuilder<T>()) => changes = new();
 
     public StateList(IEnumerable<T> items) : base(Copy(items)) => changes = new(items);
+
+    internal StateList(StateList<T> source, BranchMap branch) : base(new BranchList<T>(Copy(source), branch))
+    {
+        changes = new(source);
+        ((BranchList<T>)Items).Changes = changes;
+    }
+
+    internal void Detach() => (Items as BranchList<T>)?.Detach();
+
+    BranchMap IBranchCollection.Owner => (Items as BranchList<T>)?.Owner;
+    object IBranchCollection.Peek(object key) =>
+        Items is BranchList<T> storage ? storage.Peek((int)key) : this[(int)key];
 
     private static IList<T> Copy(IEnumerable<T> items)
     {
@@ -28,6 +41,16 @@ public sealed class StateList<T> : Collection<T>, ITrackedList, ICollection
         {
             // ToImmutable freezes the builder's current nodes. Concurrent
             // branches must not race while publishing the first snapshot.
+            if (source.Items is BranchList<T> storage)
+            {
+                if (!storage.IsDetached)
+                {
+                    return ImmutableList.CreateRange(items).ToBuilder();
+                }
+
+                return storage.Copy();
+            }
+
             var builder = (ImmutableList<T>.Builder)source.Items;
             lock (builder)
             {
@@ -48,12 +71,14 @@ public sealed class StateList<T> : Collection<T>, ITrackedList, ICollection
     protected override void SetItem(int index, T item)
     {
         base.SetItem(index, item);
+        CanDefer = false;
         changes.Record(index);
     }
 
     protected override void InsertItem(int index, T item)
     {
         base.InsertItem(index, item);
+        CanDefer = false;
         RecordShift(index);
     }
 

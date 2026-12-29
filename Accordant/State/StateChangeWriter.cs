@@ -14,14 +14,16 @@ internal sealed class StateChangeWriter
 {
     private readonly List<StateEdit> edits = new();
     private readonly List<string> path = new();
-    private readonly Dictionary<object, (object Parent, string[] Path)> visited = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, (object Parent, string[] Path)> visited = new(BranchIdentityComparer.Instance);
     private readonly HashSet<object> claimed = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, object> clones;
+    private BranchMap treeBranch;
 
     internal StateChangeWriter(Dictionary<object, object> clones) => this.clones = clones;
 
     internal List<StateEdit> Compare(State parent, State successor)
     {
+        treeBranch = parent.FrozenTree ? clones as BranchMap : null;
         CompareState(parent.GetType(), parent, successor);
         return edits;
     }
@@ -58,6 +60,10 @@ internal sealed class StateChangeWriter
         {
             throw new NotSupportedException($"Unsupported shared value: {type}.");
         }
+        else if (after is InheritedLeaf leaf)
+        {
+            CompareState(type, before as State, leaf.Source, leaf);
+        }
         else if (after is State state)
         {
             CompareState(type, before as State, state);
@@ -81,11 +87,12 @@ internal sealed class StateChangeWriter
         path.RemoveAt(path.Count - 1);
     }
 
-    private void CompareState(Type declared, State before, State after)
+    private void CompareState(Type declared, State before, State after, object identity = null)
     {
+        identity ??= after;
         // A parent node can back just one successor node. If an alias splits,
         // materialize the second node; if nodes merge, link to the first path.
-        if (visited.TryGetValue(after, out var first))
+        if (visited.TryGetValue(identity, out var first))
         {
             if (before == null || !ReferenceEquals(first.Parent, before))
             {
@@ -104,7 +111,14 @@ internal sealed class StateChangeWriter
             Emit("new", JsonSerializer.SerializeToElement(name));
         }
 
-        visited.Add(after, (before, path.ToArray()));
+        visited.Add(identity, (before, path.ToArray()));
+        // An untouched inherited leaf is the original frozen object. Register
+        // its identity above for later links, but don't inspect its payload.
+        if (ReferenceEquals(before, after) && after.IsFrozen && BranchMap.IsLeaf(after))
+        {
+            return;
+        }
+
         foreach (var (member, shared) in StateEdit.Members(type))
         {
             var oldValue = before == null ? null : member.GetValue(before);
@@ -136,14 +150,16 @@ internal sealed class StateChangeWriter
         else
         {
             CheckComparer(comparer.GetValue(before));
-            if (IsScalar(element) && after is ITrackedCollection tracked && tracked.TryGetChanges(before, out var keys))
+            if ((IsScalar(element) || IsTreeBranch(after)) && after is ITrackedCollection tracked &&
+                tracked.TryGetChanges(before, out var keys))
             {
                 foreach (string key in keys.Cast<string>().OrderBy(k => after.Contains(k)).ThenBy(k => k, StringComparer.Ordinal))
                 {
                     bool missing = !before.Contains(key);
                     if (after.Contains(key))
                     {
-                        CompareValue(key, element, missing ? null : before[key], after[key], missing);
+                        var value = after is IBranchCollection collection ? collection.Peek(key) : after[key];
+                        CompareValue(key, element, missing ? null : before[key], value, missing);
                     }
                     else if (!missing)
                     {
@@ -170,7 +186,8 @@ internal sealed class StateChangeWriter
         foreach (string key in after.Keys.Cast<string>().OrderBy(k => k, StringComparer.Ordinal))
         {
             bool missing = before == null || !before.Contains(key);
-            CompareValue(key, element, missing ? null : before[key], after[key], missing);
+            var value = after is IBranchCollection branch ? branch.Peek(key) : after[key];
+            CompareValue(key, element, missing ? null : before[key], value, missing);
         }
     }
 
@@ -229,6 +246,8 @@ internal sealed class StateChangeWriter
 
     private void CompareList(Type type, IList before, IList after)
     {
+        object Read(int index) => after is IBranchCollection branch ? branch.Peek(index) : after[index];
+
         if (before == null)
         {
             if (IsScalar(type.GetGenericArguments()[0]))
@@ -250,9 +269,10 @@ internal sealed class StateChangeWriter
             while (suffix < common)
             {
                 object original = before[oldCount - suffix - 1];
-                object current = after[after.Count - suffix - 1];
+                object current = Read(after.Count - suffix - 1);
                 bool matched = scalar ? SameScalar(original, current) :
                     original == null ? current == null :
+                    current is InheritedLeaf leaf && ReferenceEquals(original, leaf.Source) ||
                     clones.TryGetValue(original, out var clone) && ReferenceEquals(clone, current);
                 if (!matched)
                 {
@@ -266,20 +286,20 @@ internal sealed class StateChangeWriter
         }
 
         int start = 0;
-        if (scalar && after is ITrackedList tracked && tracked.TryGetChanges(before, out var indices))
+        if ((scalar || IsTreeBranch(after)) && after is ITrackedList tracked && tracked.TryGetChanges(before, out var indices))
         {
             // Align the suffix first: a rewrite followed by an append can
             // represent one insertion before the first recorded shift.
             start = Math.Min(common, tracked.FirstShift);
             foreach (int index in indices.Cast<int>().Where(i => i < start).OrderBy(i => i))
             {
-                CompareValue(index.ToString(CultureInfo.InvariantCulture), element, before[index], after[index], false);
+                CompareValue(index.ToString(CultureInfo.InvariantCulture), element, before[index], Read(index), false);
             }
         }
 
         for (int i = start; i < common; i++)
         {
-            CompareValue(i.ToString(CultureInfo.InvariantCulture), element, before[i], after[i], false);
+            CompareValue(i.ToString(CultureInfo.InvariantCulture), element, before[i], Read(i), false);
         }
 
         for (int i = oldCount - after.Count; i > 0; i--)
@@ -295,7 +315,7 @@ internal sealed class StateChangeWriter
             path.Add(key);
             Emit("insert");
             path.RemoveAt(path.Count - 1);
-            CompareValue(key, element, null, after[common + i], true);
+            CompareValue(key, element, null, Read(common + i), true);
         }
 
         // Identity only establishes alignment: surviving nodes can themselves
@@ -305,10 +325,13 @@ internal sealed class StateChangeWriter
             for (int i = suffix; i > 0; i--)
             {
                 CompareValue((after.Count - i).ToString(CultureInfo.InvariantCulture), element,
-                    before[oldCount - i], after[after.Count - i], false);
+                    before[oldCount - i], Read(after.Count - i), false);
             }
         }
     }
+
+    private bool IsTreeBranch(object collection) =>
+        treeBranch != null && collection is IBranchCollection branch && ReferenceEquals(branch.Owner, treeBranch);
 
     private static bool IsScalar(Type type)
     {

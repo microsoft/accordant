@@ -185,6 +185,10 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
     public TypeInfo? InnerType { get; }
     public TypeInfo? SecondaryType { get; }
     public bool IsTrackedDictionary { get; }
+    public bool IsTrackedList { get; }
+    public bool HasTrackedStateElements =>
+        (IsTrackedList && InnerType?.Kind == TypeKind.StateClass) ||
+        (IsTrackedDictionary && InnerType?.Kind == TypeKind.String && SecondaryType?.Kind == TypeKind.StateClass);
     public ImmutableArray<TypeInfo>? TupleElements { get; }
 
     /// <summary>
@@ -216,6 +220,12 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
         IsTrackedDictionary = isTrackedDictionary;
     }
 
+    public TypeInfo(TypeKind kind, string typeName, TypeInfo element, bool isTrackedList)
+        : this(kind, typeName, element)
+    {
+        IsTrackedList = isTrackedList;
+    }
+
     public TypeInfo(TypeKind kind, string typeName, ImmutableArray<TypeInfo> tupleElements)
     {
         Kind = kind;
@@ -229,6 +239,7 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
         if (Kind != other.Kind || TypeName != other.TypeName) return false;
         if (WellKnownType != other.WellKnownType) return false;
         if (IsTrackedDictionary != other.IsTrackedDictionary) return false;
+        if (IsTrackedList != other.IsTrackedList) return false;
         if (!Equals(InnerType, other.InnerType)) return false;
         if (!Equals(SecondaryType, other.SecondaryType)) return false;
         // Compare TupleElements
@@ -250,6 +261,7 @@ internal sealed class TypeInfo : IEquatable<TypeInfo>
             int hash = (Kind.GetHashCode() * 397) ^ (TypeName?.GetHashCode() ?? 0);
             hash = (hash * 397) ^ WellKnownType.GetHashCode();
             hash = (hash * 397) ^ IsTrackedDictionary.GetHashCode();
+            hash = (hash * 397) ^ IsTrackedList.GetHashCode();
             hash = (hash * 397) ^ (InnerType?.GetHashCode() ?? 0);
             hash = (hash * 397) ^ (SecondaryType?.GetHashCode() ?? 0);
             if (TupleElements.HasValue)

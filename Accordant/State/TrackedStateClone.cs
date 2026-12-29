@@ -7,20 +7,29 @@ using System.Collections.Generic;
 
 /// <summary>
 /// A mutable branch with the original-to-clone correspondence retained for
-/// identifying shifted list elements. Keep the parent stable until capture.
-/// Discard the tracker after capture to release the parent and clone map.
+/// identifying shifted list elements. With a frozen parent, tracked collections
+/// can defer cloning leaf state objects until exposed to the model. The parent
+/// must remain frozen for the lifetime of such a branch.
 /// </summary>
 public sealed class TrackedStateClone<TState> where TState : State
 {
     private readonly TState parent;
     private readonly Dictionary<object, object> clones;
 
-    /// <summary>Clones the parent using Accordant's normal graph clone.</summary>
+    /// <summary>Forks the parent. An unfrozen parent uses the ordinary eager graph clone.</summary>
     public TrackedStateClone(TState parent)
     {
         StateChangeSet<TState>.CheckRoot(parent, nameof(parent));
         this.parent = parent;
-        (Value, clones) = parent.CloneWithMap<TState>();
+        if (parent.IsFrozen)
+        {
+            clones = new BranchMap();
+            Value = (TState)parent.Clone(clones);
+        }
+        else
+        {
+            (Value, clones) = parent.CloneWithMap<TState>();
+        }
     }
 
     /// <summary>The mutable successor. Use normal property and collection operations.</summary>

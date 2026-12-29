@@ -11,10 +11,10 @@ using System.Linq;
 
 /// <summary>
 /// An opt-in state dictionary. Clones record touched keys, not values or
-/// intermediate writes. Nested mutable values still require graph comparison.
+/// intermediate writes. Tracked forks can defer copying frozen leaf states.
 /// </summary>
 public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
-    IReadOnlyDictionary<TKey, TValue>, IDictionary, ITrackedCollection
+    IReadOnlyDictionary<TKey, TValue>, IDictionary, ITrackedCollection, IBranchCollection
 {
     // Keep lookup and enumeration order separate: hash-tree traversal order
     // would change the behavior of models that enumerate a dictionary.
@@ -27,6 +27,9 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     internal ImmutableSortedDictionary<TKey, TValue> HashOrder;
     private View<TKey> keys;
     private View<TValue> values;
+    private BranchMap branch;
+    private HashSet<TKey> assigned;
+    internal bool CanDefer { get; set; }
 
     public StateDictionary() : this(EqualityComparer<TKey>.Default) { }
 
@@ -46,7 +49,8 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
 
         changes = new(source);
         comparer ??= EqualityComparer<TKey>.Default;
-        if (source is StateDictionary<TKey, TValue> original && ReferenceEquals(comparer, original.Comparer))
+        if (source is StateDictionary<TKey, TValue> original && original.branch == null &&
+            ReferenceEquals(comparer, original.Comparer))
         {
             // Snapshot publication can be concurrent on a stable parent.
             // Each branch gets its own mutable builders over immutable nodes.
@@ -77,7 +81,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
 
     public TValue this[TKey key]
     {
-        get => entries[indices[key]].Value.Value;
+        get => Read(entries[indices[key]].Value);
         set
         {
             if (indices.TryGetValue(key, out int index))
@@ -85,6 +89,8 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
                 // Retain the original key even when an equal spelling is used.
                 entries[index] = new KeyValuePair<TKey, TValue>(entries[index].Value.Key, value);
                 HashOrder = HashOrder?.SetItem(key, value);
+                assigned?.Add(key);
+                CanDefer = false;
             }
             else
             {
@@ -118,6 +124,8 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         }
 
         HashOrder = HashOrder?.Add(key, value);
+        assigned?.Add(key);
+        CanDefer = false;
     }
 
     public bool Remove(TKey key)
@@ -127,6 +135,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
             return false;
         }
 
+        assigned?.Remove(key);
         if (indices.Count == 1)
         {
             HashOrder = null;
@@ -147,6 +156,8 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
 
     public void Clear()
     {
+        branch = null;
+        assigned = null;
         HashOrder = null;
         indices.Clear();
         entries.Clear();
@@ -160,7 +171,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
     {
         if (indices.TryGetValue(key, out int index))
         {
-            value = entries[index].Value.Value;
+            value = Read(entries[index].Value);
             return true;
         }
 
@@ -168,7 +179,50 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         return false;
     }
 
-    public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator()
+    internal void Defer(BranchMap map)
+    {
+        branch = map;
+        assigned = new(Comparer);
+    }
+
+    internal void Detach()
+    {
+        if (branch == null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i] is KeyValuePair<TKey, TValue> pair)
+            {
+                entries[i] = new KeyValuePair<TKey, TValue>(pair.Key, Read(pair));
+            }
+        }
+
+        branch = null;
+        assigned = null;
+    }
+
+    private TValue Read(KeyValuePair<TKey, TValue> pair)
+    {
+        if (branch == null || assigned.Contains(pair.Key))
+        {
+            return pair.Value;
+        }
+
+        changes.Record(pair.Key);
+        return branch.Resolve(pair.Value);
+    }
+
+    BranchMap IBranchCollection.Owner => branch;
+    object IBranchCollection.Peek(object key)
+    {
+        var pair = entries[indices[(TKey)key]].Value;
+        return branch == null || assigned.Contains(pair.Key) ? pair.Value : branch.Peek(pair.Value);
+    }
+
+    private IEnumerable<KeyValuePair<TKey, TValue>> RawEntries()
     {
         foreach (var entry in entries)
         {
@@ -176,6 +230,14 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
             {
                 yield return entry.Value;
             }
+        }
+    }
+
+    public IEnumerator<KeyValuePair<TKey, TValue>> GetEnumerator()
+    {
+        foreach (var pair in RawEntries())
+        {
+            yield return branch == null ? pair : new KeyValuePair<TKey, TValue>(pair.Key, Read(pair));
         }
     }
 
@@ -316,7 +378,7 @@ public sealed class StateDictionary<TKey, TValue> : IDictionary<TKey, TValue>,
         public bool IsReadOnly => true;
         public bool Contains(T value) => contains?.Invoke(value) ?? owner.Select(select).Contains(value);
         public void CopyTo(T[] array, int index) => StateDictionary<TKey, TValue>.CopyTo(this, Count, array, index);
-        public IEnumerator<T> GetEnumerator() => owner.Select(select).GetEnumerator();
+        public IEnumerator<T> GetEnumerator() => (contains != null ? owner.RawEntries() : owner).Select(select).GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
         object ICollection.SyncRoot => owner;
         bool ICollection.IsSynchronized => false;

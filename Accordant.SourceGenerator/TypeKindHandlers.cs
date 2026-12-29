@@ -342,6 +342,9 @@ internal sealed class DictionaryHandler : TypeKindHandler
 {
     public override string GenerateClone(TypeInfo typeInfo, string valueExpr, string mapName)
     {
+        if (typeInfo.HasTrackedStateElements)
+            return $"global::Microsoft.Accordant.StateCollection.Clone({valueExpr}, {mapName})";
+
         var keyType = typeInfo.InnerType!;
         var valueType = typeInfo.SecondaryType!;
 
@@ -364,6 +367,13 @@ internal sealed class DictionaryHandler : TypeKindHandler
 
         StartNullCheckedHash(sb, indent, $"{valueExpr} != null");
         sb.AppendLine($"{indent}    hasher.Append(BitConverter.GetBytes({valueExpr}.Count));");
+
+        if (typeInfo.HasTrackedStateElements)
+        {
+            sb.AppendLine($"{indent}    global::Microsoft.Accordant.StateCollection.AppendEntries(hasher, visited, {valueExpr});");
+            EndNullCheckedHash(sb, indent);
+            return;
+        }
 
         if (typeInfo.IsTrackedDictionary && keyType.Kind == TypeKind.String && valType.Kind == TypeKind.String)
         {
@@ -414,6 +424,12 @@ internal sealed class DictionaryHandler : TypeKindHandler
 
     public override void GenerateFreeze(StringBuilder sb, TypeInfo typeInfo, string valueExpr, string indent, int depth)
     {
+        if (typeInfo.HasTrackedStateElements)
+        {
+            sb.AppendLine($"{indent}global::Microsoft.Accordant.StateCollection.Freeze({valueExpr}, visited);");
+            return;
+        }
+
         var valType = typeInfo.SecondaryType!;
         if (TypeKindDispatch.ContainsStateClass(valType))
         {
@@ -439,6 +455,9 @@ internal abstract class CollectionHandlerBase : TypeKindHandler
 
     public override string GenerateClone(TypeInfo typeInfo, string valueExpr, string mapName)
     {
+        if (typeInfo.HasTrackedStateElements)
+            return $"global::Microsoft.Accordant.StateCollection.Clone({valueExpr}, {mapName})";
+
         var elementType = typeInfo.InnerType!;
         var elementClone = TypeKindDispatch.Clone(elementType, "item", mapName);
 
@@ -455,6 +474,13 @@ internal abstract class CollectionHandlerBase : TypeKindHandler
 
         StartNullCheckedHash(sb, indent, $"{valueExpr} != null");
         sb.AppendLine($"{indent}    hasher.Append(BitConverter.GetBytes({GetCountExpression(valueExpr)}));");
+        if (typeInfo.HasTrackedStateElements)
+        {
+            sb.AppendLine($"{indent}    global::Microsoft.Accordant.StateCollection.AppendEntries(hasher, visited, {valueExpr});");
+            EndNullCheckedHash(sb, indent);
+            return;
+        }
+
         sb.AppendLine($"{indent}    foreach (var {itemVar} in {valueExpr})");
         sb.AppendLine($"{indent}    {{");
         TypeKindDispatch.Hash(sb, elemType, itemVar, indent + "        ", depth + 1);
@@ -471,6 +497,12 @@ internal abstract class CollectionHandlerBase : TypeKindHandler
 
     public override void GenerateFreeze(StringBuilder sb, TypeInfo typeInfo, string valueExpr, string indent, int depth)
     {
+        if (typeInfo.HasTrackedStateElements)
+        {
+            sb.AppendLine($"{indent}global::Microsoft.Accordant.StateCollection.Freeze({valueExpr}, visited);");
+            return;
+        }
+
         var elemType = typeInfo.InnerType!;
         if (TypeKindDispatch.ContainsStateClass(elemType))
         {
