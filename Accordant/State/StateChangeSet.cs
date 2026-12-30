@@ -48,12 +48,9 @@ public sealed class StateChangeSet<TState> where TState : State
         // Compare first, then hash the frozen result once for this and the next commit.
         var before = parent.GetStateHash();
         var after = transition ? before : successor.GetStateHash();
-        var edits = transition && ReferenceEquals(parent, successor)
-            ? new List<StateEdit>()
-            : new StateChangeWriter(clones).Compare(parent, successor);
+        var edits = Compare(parent, successor, clones, transition);
         if (transition && edits.Count != 0)
         {
-            successor.FreezeForTransition();
             after = successor.GetStateHash();
         }
 
@@ -65,6 +62,14 @@ public sealed class StateChangeSet<TState> where TState : State
             After = after,
             Edits = edits
         });
+    }
+
+    internal static List<StateEdit> Compare(TState parent, TState successor, Dictionary<object, object> clones, bool transition)
+    {
+        if (transition && ReferenceEquals(parent, successor)) return new List<StateEdit>();
+        var edits = new StateChangeWriter(clones).Compare(parent, successor);
+        if (transition && edits.Count != 0) successor.FreezeForTransition();
+        return edits;
     }
 
     /// <summary>
@@ -116,12 +121,14 @@ public sealed class StateChangeSet<TState> where TState : State
         return Capture(upgradedParent, successor);
     }
 
-    private TState ApplyEdits(TState parent)
+    private TState ApplyEdits(TState parent) => ApplyEdits(parent, document.Edits);
+
+    internal static TState ApplyEdits(TState parent, List<StateEdit> edits)
     {
         var result = parent.IsFrozen && parent.HasDeferredCollections
             ? (TState)parent.Clone(new BranchMap(parent))
             : (TState)parent.Clone();
-        foreach (var edit in document.Edits)
+        foreach (var edit in edits)
         {
             edit.Apply(result);
         }

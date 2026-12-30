@@ -43,4 +43,7 @@ public sealed class TrackedStateClone<TState> where TState : State
     /// discard the branch on failure or when no edits were produced.
     /// </summary>
     public StateChangeSet<TState> CaptureForTransition() => StateChangeSet<TState>.Capture(parent, Value, clones, true);
+
+    /// <summary>Experimental: capture edits without computing or verifying graph hashes.</summary>
+    public StateEditBatch<TState> CaptureEditsOnly() => StateEditBatch<TState>.Capture(parent, Value, clones);
 }

@@ -187,6 +187,38 @@ public class NestedBranchTests
     }
 
     [Test]
+    public void EditsOnlyReplayKeepsAliasesAndRejectsCheckedPayloads()
+    {
+        var parent = Graph();
+        parent.FreezeForTransition();
+        var replica = (NestedRoot)parent.Clone();
+        replica.FreezeForTransition();
+        var random = new Random(734);
+        for (int i = 0; i < 128; i++)
+        {
+            var fork = new TrackedStateClone<NestedRoot>(parent);
+            var row = fork.Value.Rows[random.Next(12).ToString()];
+            row.Next = fork.Value.Queue[0];
+            row.Value++;
+            fork.Value.Queue.Insert(0, row);
+            if (i % 2 == 0) fork.Value.Queue.RemoveAt(1);
+            var batch = fork.CaptureEditsOnly();
+            var json = batch.ToJson();
+            Assert.That(json, Does.Not.Contain("\"Before\"").And.Not.Contain("\"After\""));
+            if (i == 0)
+            {
+                Assert.Throws<System.Text.Json.JsonException>(() => StateChangeSet<NestedRoot>.FromJson(json));
+                var checkedJson = StateChangeSet<NestedRoot>.Capture(parent, fork.Value).ToJson();
+                Assert.Throws<System.Text.Json.JsonException>(() => StateEditBatch<NestedRoot>.Replay(parent, checkedJson));
+            }
+            replica = StateEditBatch<NestedRoot>.Replay(replica, json);
+            parent = fork.Value;
+            Assert.That(replica.GetStateHash(), Is.EqualTo(parent.GetStateHash()));
+            Assert.That(replica.StringRepresentation(true), Is.EqualTo(parent.StringRepresentation(true)));
+        }
+    }
+
+    [Test]
     public void DescendantFrozenOnlyByItsOwnerRetainsCrossSlotAliases()
     {
         var shared = new NestedRow();
